@@ -1,3 +1,5 @@
+#python client.py
+
 import socket
 import pygame
 import threading
@@ -19,6 +21,30 @@ selected_square = None
 my_turn = False
 player_color = None
 
+# Initialize full standard chess board natively
+pygame.font.init()
+PIECE_FONT = pygame.font.SysFont("Arial", 40, bold=True)
+
+def setup_board():
+    state = {}
+    pieces = ["R", "N", "B", "Q", "K", "B", "N", "R"]
+    for c in range(8):
+        state[(0, c)] = pieces[c].lower() # Black pieces
+        state[(1, c)] = "p"               # Black pawns
+        state[(6, c)] = "P"               # White pawns
+        state[(7, c)] = pieces[c]         # White pieces
+    return state
+
+board_state = setup_board()
+
+
+def apply_move(move):
+    start_str, end_str = move.split("->")
+    start = tuple(map(int, start_str.split(",")))
+    end = tuple(map(int, end_str.split(",")))
+    if start in board_state:
+        board_state[end] = board_state.pop(start)
+
 
 def listen_to_server():
     global my_turn, player_color
@@ -32,9 +58,12 @@ def listen_to_server():
             elif "OPPONENT_MOVE" in message:
                 move = message.split(":")[1]
                 print(f"[CLIENT] Opponent moved: {move}")
-                # TODO: Update local board visualization state
+                # Update local board visualization state
+                apply_move(move)
                 my_turn = True
             elif "MOVE_VALID" in message:
+                move = message.split(":")[1]
+                apply_move(move)
                 my_turn = False
         except ConnectionError:
             print("[CLIENT] Disconnected from server.")
@@ -52,7 +81,14 @@ def draw_board(win):
             if selected_square == (row, col):
                 color = SELECTED_COLOR
             pygame.draw.rect(win, color, (col * SQUARE_SIZE, row * SQUARE_SIZE, SQUARE_SIZE, SQUARE_SIZE))
-
+            
+            if (row, col) in board_state:
+                piece = board_state[(row, col)]
+                # White pieces are uppercase, Black pieces are lowercase
+                text_color = (255, 255, 255) if piece.isupper() else (0, 0, 0)
+                text = PIECE_FONT.render(piece.upper(), True, text_color)
+                win.blit(text, (col * SQUARE_SIZE + (SQUARE_SIZE - text.get_width()) // 2, 
+                                row * SQUARE_SIZE + (SQUARE_SIZE - text.get_height()) // 2))
 
 def get_square_under_mouse(pos):
     x, y = pos

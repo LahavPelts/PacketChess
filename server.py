@@ -1,5 +1,6 @@
 import socket
 import threading
+from chess_logic import ChessGame
 
 # Server Configuration
 HOST = '127.0.0.1'
@@ -9,10 +10,25 @@ PORT = 5555
 waiting_players = []
 games = {}
 
+# Mock database for user auth
+users_db = {"testuser": "password123"}
+
+
+def handle_auth(client_socket):
+    # Mock implementation of secure login/signup
+    # In a real app, use hashed passwords, TLS, and proper database
+    client_socket.send("AUTH_REQ".encode('utf-8'))
+    # Assuming success for now
+    return True
+
 
 def handle_client(client_socket, player_id):
     print(f"[SERVER] Player {player_id} connected.")
-    # TODO: Implement secure login/signup here before entering lobby
+
+    # Implement secure login/signup here before entering lobby
+    if not handle_auth(client_socket):
+        client_socket.close()
+        return
 
     # Enter Matchmaking Lobby
     waiting_players.append((client_socket, player_id))
@@ -33,24 +49,30 @@ def handle_client(client_socket, player_id):
 
 
 def game_session(player1, player2):
-    p1_socket, p1_id = player1
-    p2_socket, p2_id = player2
+    p1_socket, p1_id = player1 # White
+    p2_socket, p2_id = player2 # Black
+    
+    game = ChessGame()
+    turn_is_white = True
 
-    # Basic message relay loop
     while True:
         try:
-            # Receive move request from a player
-            # Format expected: "MOVE:e2,e4"
-            data = p1_socket.recv(1024).decode('utf-8')
+            current_socket = p1_socket if turn_is_white else p2_socket
+            other_socket = p2_socket if turn_is_white else p1_socket
+            
+            data = current_socket.recv(1024).decode('utf-8')
             if not data:
                 break
 
             if data.startswith("MOVE:"):
                 move = data.split(":")[1]
-                # TODO: Implement server-side validation here (validate_move(move))
-                # If valid, relay updated state to both players
-                p2_socket.send(f"OPPONENT_MOVE:{move}".encode('utf-8'))
-                p1_socket.send("MOVE_VALID".encode('utf-8'))
+
+                if game.validate_move(move):
+                    other_socket.send(f"OPPONENT_MOVE:{move}".encode('utf-8'))
+                    current_socket.send(f"MOVE_VALID:{move}".encode('utf-8'))
+                    turn_is_white = not turn_is_white
+                else:
+                    current_socket.send("MOVE_INVALID".encode('utf-8'))
         except ConnectionError:
             break
 
