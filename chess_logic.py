@@ -31,3 +31,22 @@ class ChessGame:
         except Exception as e:
             print(f"Validation error: {e}")
             return False
+
+    def get_legal_moves_for_square(self, from_square):
+        legal_moves = []
+        for move in self.board.legal_moves:
+            if move.from_square == from_square:
+                legal_moves.append(move.to_square)
+        return legal_moves
+
+    def is_game_over(self):
+        return self.board.is_game_over()
+
+    def is_checkmate(self):
+        return self.board.is_checkmate()
+
+    def get_result(self):
+        return self.board.result()
+
+    def get_fen(self):
+        return self.board.fen()
