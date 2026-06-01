@@ -22,7 +22,7 @@ SQUARE_SIZE     = BOARD_SIZE // COLS
 WHITE_COLOR          = (240, 217, 181)
 BROWN_COLOR          = (181, 136,  99)
 SELECTED_COLOR       = (130, 151, 105)
-LEGAL_MOVE_COLOR     = (100, 200, 100)   # FIX: was LEGAL_MOVE_HINT_COLOR (undefined reference in draw_board)
+LEGAL_MOVE_COLOR     = (100, 200, 100)
 NAVY_BLUE            = (  0,   0,  40)
 LIGHT_TEXT           = (220, 220, 255)
 GOLD_TEXT            = (255, 215,   0)
@@ -32,8 +32,6 @@ PANEL_COLOR          = ( 20,  20,  50)
 # ── Network setup ─────────────────────────────────────────────────────────────
 SERVER_PORT = 5555
  
-# Ask for the server IP at startup.
-# Press Enter with no input to use localhost (same-machine testing).
 _ip_input = input("Enter server IP (or press Enter for localhost): ").strip()
 SERVER_HOST = _ip_input if _ip_input else '127.0.0.1'
  
@@ -45,8 +43,6 @@ except ConnectionRefusedError:
     print(f"[CLIENT] Connection failed. Is the server running at {SERVER_HOST}:{SERVER_PORT}?")
     sys.exit()
  
-# Flag set by listen_to_server when the socket dies mid-game;
-# the main loop checks this to trigger a reconnect.
 needs_reconnect = False
  
 # ── Game state ────────────────────────────────────────────────────────────────
@@ -73,6 +69,9 @@ player_stats  = {"wins": 0, "losses": 0, "draws": 0}
 # ── Encryption helpers ────────────────────────────────────────────────────────
 SECRET = b"packetchess_shared_secret"
 PEPPER = b"packetchess_pepper"
+
+# ── Protocol structure constants ──────────────────────────────────────────────
+MSG_TERMINATOR = "\n"   # Every encrypted message ends with \n (variable-length delimiter)
  
  
 def _derive_key(salt: bytes) -> bytes:
@@ -100,7 +99,7 @@ def send_secure(sock: socket.socket, message: str) -> None:
     payload = (
         f"{base64.b64encode(salt).decode()}."
         f"{base64.b64encode(nonce).decode()}."
-        f"{base64.b64encode(ciphertext).decode()}\n"
+        f"{base64.b64encode(ciphertext).decode()}{MSG_TERMINATOR}"
     )
     sock.sendall(payload.encode("utf-8"))
  
@@ -172,7 +171,6 @@ def draw_menu_ui(win):
     draw_text(win, "Lobby", (WIDTH // 2, 50), GOLD_TEXT, center=True)
     stats = f"W: {player_stats['wins']} | L: {player_stats['losses']} | D: {player_stats['draws']}"
     draw_text(win, stats, (WIDTH // 2, 100), LIGHT_TEXT, font=SMALL_FONT, center=True)
-    # Show last match result if we just came back from a game
     if end_game_message:
         draw_text(win, end_game_message, (WIDTH // 2, 130), (180, 255, 180), font=SMALL_FONT, center=True)
     queue_btn  = pygame.Rect(200, 160, 200, 40)
@@ -280,10 +278,10 @@ def setup_board() -> dict:
     state = {}
     back_row = ["R", "N", "B", "Q", "K", "B", "N", "R"]
     for c in range(8):
-        state[(0, c)] = back_row[c].lower()  # black pieces
-        state[(1, c)] = "p"                   # black pawns
-        state[(6, c)] = "P"                   # white pawns
-        state[(7, c)] = back_row[c]           # white pieces
+        state[(0, c)] = back_row[c].lower()
+        state[(1, c)] = "p"
+        state[(6, c)] = "P"
+        state[(7, c)] = back_row[c]
     return state
  
  
@@ -333,11 +331,10 @@ def draw_board(win) -> None:
             board_row, board_col = to_board_coords(display_row, display_col)
             base_color = WHITE_COLOR if (display_row + display_col) % 2 == 0 else BROWN_COLOR
  
-            # Determine square color
             if ui_mode == "game" and selected_square == (board_row, board_col):
                 color = SELECTED_COLOR
             elif ui_mode == "game" and (board_row, board_col) in legal_moves_for_selected:
-                color = LEGAL_MOVE_COLOR  # FIX: was undefined LEGAL_MOVE_HINT_COLOR
+                color = LEGAL_MOVE_COLOR
             else:
                 color = base_color
  
@@ -345,7 +342,6 @@ def draw_board(win) -> None:
                              (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE,
                               SQUARE_SIZE, SQUARE_SIZE))
  
-            # Premove highlight (semi-transparent orange)
             if ui_mode == "game" and premove and (
                 (board_row, board_col) == premove[0] or
                 (board_row, board_col) == premove[1]
@@ -354,7 +350,6 @@ def draw_board(win) -> None:
                 surf.fill(PREMOVE_COLOR)
                 win.blit(surf, (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE))
  
-            # Draw piece letter
             if (board_row, board_col) in board_state:
                 piece = board_state[(board_row, board_col)]
                 text_color = (255, 255, 255) if piece.isupper() else (0, 0, 0)
@@ -373,25 +368,20 @@ def draw_history_board_ui(win):
  
     panel_center = BOARD_SIZE + PANEL_WIDTH // 2
     draw_text(win, "Match Replay",    (panel_center, 20), GOLD_TEXT, center=True)
-    draw_text(win, f"Move: {history_index}/{len(history_moves)}",
-              (BOARD_SIZE + 15, 80),  LIGHT_TEXT, font=SMALL_FONT)
-    draw_text(win, "LEFT/RIGHT: Navigate", (BOARD_SIZE + 15, 120), LIGHT_TEXT, font=SMALL_FONT)
-    draw_text(win, "ESC: Back to Menu",    (BOARD_SIZE + 15, 150), LIGHT_TEXT, font=SMALL_FONT)
+    draw_text(win, f"Move {history_index}/{len(history_moves)}",
+              (panel_center, 60), LIGHT_TEXT, font=SMALL_FONT, center=True)
+    draw_text(win, "← / → to navigate", (panel_center, 90), LIGHT_TEXT, font=SMALL_FONT, center=True)
+    draw_text(win, "ESC to go back",    (panel_center, 115), LIGHT_TEXT, font=SMALL_FONT, center=True)
  
     prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
     next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55,  PANEL_WIDTH - 30, 35)
     draw_button(win, prev_btn, "Previous")
     draw_button(win, next_btn, "Next")
     return prev_btn, next_btn
- 
- 
+
+
 # ── Reconnect helper ──────────────────────────────────────────────────────────
 def reconnect() -> bool:
-    """
-    Close the old socket, open a fresh one, and restart the listener thread.
-    Returns True on success, False if the server is unreachable.
-    Called from the main thread when returning to lobby after a game ends.
-    """
     global client, needs_reconnect
     try:
         client.close()
@@ -419,10 +409,13 @@ def listen_to_server():
         try:
             message = recv_secure(client)
             if not message:
-                # Server closed the socket (normal after game_session ends)
                 needs_reconnect = True
                 break
- 
+
+            # Strip error code suffix for matching (e.g. "AUTH_FAIL:01" → "AUTH_FAIL")
+            # The full message is kept for display purposes where useful.
+            base_msg = message.split(":")[0]
+
             if message.startswith("START_GAME:"):
                 player_color = message.split(":")[1]
                 my_turn      = (player_color == "WHITE")
@@ -440,24 +433,34 @@ def listen_to_server():
                     player_stats["wins"], player_stats["losses"], player_stats["draws"] = map(int, parts)
                 except (IndexError, ValueError):
                     pass
+
+            elif base_msg == "AUTH_FAIL":
+                # Server now sends AUTH_FAIL:01 (wrong password) or AUTH_FAIL:02 (username taken)
+                error_code = message.split(":")[1] if ":" in message else "01"
+                if error_code == "02":
+                    auth_message = "Username already taken. Try another."
+                else:
+                    auth_message = "Login failed. Check credentials."
  
-            elif message == "AUTH_FAIL":
-                auth_message = "Login failed. Check credentials."
- 
-            elif message == "ROOM_EXISTS":
-                menu_message = "Room code already taken."
+            elif base_msg == "ROOM_EXISTS":
+                # Server sends ROOM_EXISTS:03
+                menu_message = "Room code already taken. (Error 03)"
                 ui_mode = "menu"
  
-            elif message == "ROOM_NOT_FOUND":
-                menu_message = "Room not found."
+            elif base_msg == "ROOM_NOT_FOUND":
+                # Server sends ROOM_NOT_FOUND:04
+                menu_message = "Room not found. (Error 04)"
                 ui_mode = "menu"
- 
+
+            elif base_msg == "ILLEGAL_MSG":
+                # Server sends ILLEGAL_MSG:06 — message sent out of order or not recognised
+                print(f"[CLIENT] Protocol error received: {message}")
+
             elif message.startswith("OPPONENT_MOVE:"):
                 move = message.split(":", 1)[1]
                 apply_move(move)
                 my_turn = True
                 legal_moves_for_selected = []
-                # Execute stored premove
                 if premove:
                     start_sq, end_sq = premove
                     send_secure(client,
@@ -469,7 +472,8 @@ def listen_to_server():
                 apply_move(move)
                 my_turn = False
  
-            elif message == "MOVE_INVALID":
+            elif base_msg == "MOVE_INVALID":
+                # Server sends MOVE_INVALID:05
                 pass  # Could show a flash indicator here
  
             elif message == "DRAW_OFFERED":
@@ -479,7 +483,6 @@ def listen_to_server():
                 end_game_message = "Draw offer sent. Waiting for response..."
  
             elif message == "DRAW_DECLINED":
-                # FIX: was not handled — return to game from draw_offer_sent state
                 end_game_message = ""
                 ui_mode = "game"
  
@@ -535,7 +538,6 @@ def main():
     clock = pygame.time.Clock()
  
     while True:
-        # ── Event handling ────────────────────────────────────────────────────
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 pygame.quit()
@@ -544,7 +546,6 @@ def main():
             # Auth screen
             if ui_mode == "auth":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    # Determine rects without redrawing
                     user_rect  = pygame.Rect(150, 150, 300, 40)
                     pass_rect  = pygame.Rect(150, 210, 300, 40)
                     login_btn  = pygame.Rect(150, 280, 140, 40)
@@ -617,14 +618,8 @@ def main():
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     back_btn = pygame.Rect(200, 300, 200, 40)
                     if back_btn.collidepoint(event.pos):
-                        # The server closed the socket after the game ended.
-                        # Reconnect with a fresh socket, re-authenticate silently,
-                        # then land in the menu with updated stats.
                         if reconnect():
-                            # Re-authenticate using the stored credentials so the
-                            # server knows who we are and can serve updated stats.
                             send_secure(client, f"AUTH:{auth_username}:{auth_password}")
-                            # ui_mode will flip to "menu" once AUTH_OK arrives
                         else:
                             menu_message = "Could not reconnect to server."
                             ui_mode = "menu"
@@ -685,7 +680,6 @@ def main():
             # Live game
             elif ui_mode == "game":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    # FIX: compute button rects directly instead of calling draw_game_panel
                     half = (PANEL_WIDTH - 30) // 2
                     resign_btn = pygame.Rect(BOARD_SIZE + 15,           HEIGHT - 110, half - 5, 40)
                     offer_btn  = pygame.Rect(BOARD_SIZE + 15 + half + 5, HEIGHT - 110, half - 5, 40)
@@ -713,13 +707,11 @@ def main():
                                 selected_square          = None
                                 legal_moves_for_selected = []
                             elif (row, col) in board_state:
-                                # Re-select another piece
                                 selected_square          = (row, col)
                                 legal_moves_for_selected = []
                                 if my_turn:
                                     send_secure(client, f"GET_LEGAL_MOVES:{row},{col}")
                             elif not my_turn:
-                                # Store premove
                                 premove         = (selected_square, (row, col))
                                 selected_square = None
                                 legal_moves_for_selected = []
@@ -730,7 +722,7 @@ def main():
                         legal_moves_for_selected = []
                         premove                  = None
  
-        # ── Rendering (one draw per frame) ────────────────────────────────────
+        # ── Rendering ─────────────────────────────────────────────────────────
         win.fill(NAVY_BLUE)
         if ui_mode == "auth":
             draw_auth_ui(win)
@@ -758,4 +750,3 @@ def main():
  
 if __name__ == "__main__":
     main()
- 
