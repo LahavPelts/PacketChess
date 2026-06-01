@@ -372,8 +372,8 @@ def draw_history_board_ui(win):
 
     prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
     next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55,  PANEL_WIDTH - 30, 35)
-    draw_button(win, prev_btn, "◀ Previous")
-    draw_button(win, next_btn, "Next ▶")
+    draw_button(win, prev_btn, "Previous")
+    draw_button(win, next_btn, "Next")
     return prev_btn, next_btn
 
 
