@@ -1,5 +1,6 @@
-import chess
+__author__ = 'lahav pelts'
 
+import chess
 
 class ChessGame:
     def __init__(self):

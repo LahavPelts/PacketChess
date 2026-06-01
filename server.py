@@ -1,3 +1,5 @@
+__author__ = 'lahav pelts'
+
 import socket
 import threading
 import chess  # FIX: was missing, needed for GET_LEGAL_MOVES square parsing

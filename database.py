@@ -1,3 +1,5 @@
+__author__ = 'lahav pelts'
+
 import json
 import hashlib
 import os
