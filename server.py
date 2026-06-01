@@ -1,5 +1,4 @@
 __author__ = 'lahav pelts'
-
 import socket
 import threading
 import chess  # FIX: was missing, needed for GET_LEGAL_MOVES square parsing
@@ -11,7 +10,9 @@ from datetime import datetime
 from chess_logic import ChessGame
 
 # Server Configuration
-HOST = '127.0.0.1'
+# '0.0.0.0' means "listen on all network interfaces" so LAN clients can connect.
+# The server will print its local IP on startup so you know what to give the clients.
+HOST = '0.0.0.0'
 PORT = 5555
 
 # Matchmaking state
@@ -313,7 +314,19 @@ def start_server() -> None:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((HOST, PORT))
     server.listen()
-    print(f"[SERVER] Listening on {HOST}:{PORT}...")
+
+    # Resolve the machine's LAN IP so the server operator can tell clients what to type.
+    try:
+        lan_ip = socket.gethostbyname(socket.gethostname())
+    except Exception:
+        lan_ip = "unknown"
+
+    print("=" * 50)
+    print(f"  PacketChess server started!")
+    print(f"  Listening on port : {PORT}")
+    print(f"  Your LAN IP       : {lan_ip}")
+    print(f"  Tell clients to use SERVER_HOST = '{lan_ip}'")
+    print("=" * 50)
 
     player_count = 0
     while True:
