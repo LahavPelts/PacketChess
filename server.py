@@ -5,6 +5,7 @@ import base64
 import os
 import hashlib
 import database
+from datetime import datetime
 
 # Server Configuration
 HOST = '127.0.0.1'
@@ -101,31 +102,34 @@ def handle_client(client_socket, player_id):
         client_socket.close()
         return
 
+    in_game = False
     while True:
         try:
             data = recv_secure(client_socket)
             if not data:
                 break
 
-            if data == "QUEUE":
+            if data == "QUEUE" and not in_game:
                 waiting_players.append((client_socket, player_id, username))
                 send_secure(client_socket, "WAITING_FOR_OPPONENT")
                 if len(waiting_players) >= 2:
                     p1 = waiting_players.pop(0)
                     p2 = waiting_players.pop(0)
                     start_match(p1, p2)
-                return
+                in_game = True
+                return  # Exit handle_client; game_session now owns the socket
 
-            if data.startswith("CREATE_ROOM:"):
+            if data.startswith("CREATE_ROOM:") and not in_game:
                 _, code = data.split(":", 1)
                 if code in rooms:
                     send_secure(client_socket, "ROOM_EXISTS")
                 else:
                     rooms[code] = (client_socket, player_id, username)
                     send_secure(client_socket, "WAITING_FOR_ROOM")
-                return
+                    # Keep loop running to wait for JOIN_ROOM
+                    continue
 
-            if data.startswith("JOIN_ROOM:"):
+            if data.startswith("JOIN_ROOM:") and not in_game:
                 _, code = data.split(":", 1)
                 if code not in rooms:
                     send_secure(client_socket, "ROOM_NOT_FOUND")
@@ -133,13 +137,18 @@ def handle_client(client_socket, player_id):
                     p1 = rooms.pop(code)
                     p2 = (client_socket, player_id, username)
                     start_match(p1, p2)
-                return
+                in_game = True
+                return  # Exit handle_client; game_session now owns the socket
 
-            if data == "HISTORY_REQUEST":
-                latest_game = match_history.get(username, [])
-                moves = latest_game[-1] if latest_game else []
-                send_secure(client_socket, f"HISTORY:{'|'.join(moves)}")
-                return
+            if data == "HISTORY_LIST_REQUEST":
+                history_list = database.get_match_history_list(username)
+                payload = "|".join([f"{m['opponent']},{m['result']},{m['timestamp']}" for m in history_list])
+                send_secure(client_socket, f"HISTORY_LIST:{payload}")
+            
+            if data.startswith("HISTORY_GAME_REQUEST:"):
+                timestamp = data.split(":", 1)[1]
+                moves = database.get_match_moves(username, timestamp)
+                send_secure(client_socket, f"HISTORY_GAME:{'|'.join(moves)}")
         except (ConnectionError, ValueError):
             break
     client_socket.close()
@@ -152,6 +161,7 @@ def game_session(player1, player2):
     game = ChessGame()
     turn_is_white = True
     moves = []
+    timestamp = datetime.now().isoformat()
 
     while True:
         try:
@@ -161,8 +171,7 @@ def game_session(player1, player2):
             data = recv_secure(current_socket)
             if not data:
                 winner, loser = (p2_user, p1_user) if turn_is_white else (p1_user, p2_user)
-                database.update_stats(winner, "win")
-                database.update_stats(loser, "loss")
+                database.update_stats_and_history(winner, loser, "win", "loss", timestamp, moves)
                 send_secure(other_socket, f"GAME_OVER:Opponent disconnected. You win!")
                 break
 
@@ -177,8 +186,7 @@ def game_session(player1, player2):
                     if game.is_game_over():
                         result = game.get_result()
                         p1_result, p2_result = ("win", "loss") if result == "1-0" else ("loss", "win") if result == "0-1" else ("draw", "draw")
-                        database.update_stats(p1_user, p1_result)
-                        database.update_stats(p2_user, p2_result)
+                        database.update_stats_and_history(p1_user, p2_user, p1_result, p2_result, timestamp, moves)
                         
                         end_message = f"GAME_OVER:Checkmate! {'White' if p1_result == 'win' else 'Black'} wins." if game.is_checkmate() else "GAME_OVER:Stalemate! It's a draw."
                         send_secure(p1_socket, end_message)
@@ -213,16 +221,25 @@ def game_session(player1, player2):
             elif data == "RESIGN":
                 winner_socket, loser_socket = other_socket, current_socket
                 winner_user, loser_user = (p2_user, p1_user) if turn_is_white else (p1_user, p2_user)
-                database.update_stats(winner_user, "win")
-                database.update_stats(loser_user, "loss")
+                database.update_stats_and_history(winner_user, loser_user, "win", "loss", timestamp, moves)
                 send_secure(winner_socket, "GAME_OVER:Opponent resigned. You win!")
                 send_secure(loser_socket, "GAME_OVER:You resigned. You lose.")
                 break
+            
+            elif data == "OFFER_DRAW":
+                send_secure(other_socket, "DRAW_OFFERED")
+                send_secure(current_socket, "DRAW_OFFERED_SENT")
+            
+            elif data == "ACCEPT_DRAW":
+                database.update_stats_and_history(p1_user, p2_user, "draw", "draw", timestamp, moves)
+                send_secure(current_socket, "GAME_OVER:Draw accepted. Game ended in a draw.")
+                send_secure(other_socket, "GAME_OVER:Draw accepted. Game ended in a draw.")
+                break
+            
+            elif data == "DECLINE_DRAW":
+                send_secure(other_socket, "DRAW_DECLINED")
         except (ConnectionError, ValueError):
             break
-
-    for user in (p1_user, p2_user):
-        match_history.setdefault(user, []).append(moves.copy())
 
     try:
         p1_socket.close()

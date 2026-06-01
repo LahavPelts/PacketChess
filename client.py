@@ -9,9 +9,11 @@ import os
 import hashlib
 
 # Pygame Setup
-WIDTH, HEIGHT = 600, 600
+WIDTH, HEIGHT = 900, 600
+BOARD_SIZE = 600
+PANEL_WIDTH = WIDTH - BOARD_SIZE
 ROWS, COLS = 8, 8
-SQUARE_SIZE = WIDTH // COLS
+SQUARE_SIZE = BOARD_SIZE // COLS
 WHITE_COLOR = (240, 217, 181)
 BROWN_COLOR = (181, 136, 99)
 SELECTED_COLOR = (130, 151, 105)
@@ -20,6 +22,7 @@ LIGHT_TEXT = (220, 220, 255)
 GOLD_TEXT = (255, 215, 0)
 LEGAL_MOVE_HINT_COLOR = (180, 255, 180, 100)
 PREMOVE_COLOR = (255, 165, 0, 100)
+PANEL_COLOR = (20, 20, 50)
 
 # Network Setup
 client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -37,6 +40,7 @@ history_moves = []
 history_index = 0
 premove = None
 legal_moves_for_selected = []
+match_history_list = []
 
 ui_mode = "auth"  # auth, menu, room, waiting, history, game, end
 auth_username = ""
@@ -166,11 +170,30 @@ def draw_end_game_ui(win):
     draw_button(win, back_btn, "Back to Lobby")
     return back_btn
 
+def draw_history_list_ui(win):
+    win.fill(NAVY_BLUE)
+    draw_text(win, "Match History", (WIDTH // 2, 30), GOLD_TEXT, center=True)
+    
+    y_offset = 80
+    match_buttons = []
+    for i, match in enumerate(match_history_list):
+        if y_offset > HEIGHT - 100: break # Don't draw off screen
+        match_text = f"{match['result'].upper()} vs {match['opponent']} - {match['timestamp'][:10]}"
+        rect = pygame.Rect(50, y_offset, 500, 35)
+        draw_button(win, rect, "") # Draw empty button bg
+        draw_text(win, match_text, (60, y_offset + 5), font=SMALL_FONT)
+        match_buttons.append((rect, match['timestamp']))
+        y_offset += 45
+
+    back_btn = pygame.Rect(200, HEIGHT - 60, 200, 40)
+    draw_button(win, back_btn, "Back to Lobby")
+    return back_btn, match_buttons
+
 def draw_history_ui(win):
     win.fill(NAVY_BLUE)
     draw_text(win, "Match History", (WIDTH // 2, 50), GOLD_TEXT, center=True)
     draw_text(win, f"Moves: {history_index}/{len(history_moves)}", (WIDTH // 2, 100), LIGHT_TEXT, center=True)
-    draw_text(win, "Use LEFT/RIGHT arrows to navigate", (WIDTH // 2, 140), SMALL_FONT, center=True)
+    draw_text(win, "Use LEFT/RIGHT arrows to navigate", (WIDTH // 2, 140), color=LIGHT_TEXT, font=SMALL_FONT, center=True)
     back_btn = pygame.Rect(200, 300, 200, 40)
     draw_button(win, back_btn, "Back to Lobby")
     return back_btn
@@ -212,7 +235,7 @@ def apply_move(move):
         board_state[end] = board_state.pop(start)
 
 def listen_to_server():
-    global my_turn, player_color, history_mode, history_moves, history_index, ui_mode, auth_message, menu_message, end_game_message, player_stats, legal_moves_for_selected, premove
+    global my_turn, player_color, history_mode, history_moves, history_index, ui_mode, auth_message, menu_message, end_game_message, player_stats, legal_moves_for_selected, premove, match_history_list
     while True:
         try:
             message = recv_secure(client)
@@ -254,6 +277,11 @@ def listen_to_server():
                 move = message.split(":")[1]
                 apply_move(move)
                 my_turn = False
+            elif "DRAW_OFFERED" in message:
+                end_game_message = "Opponent offered a draw. Accept?"
+                ui_mode = "draw_offer"
+            elif "DRAW_OFFERED_SENT" in message:
+                end_game_message = "Draw offer sent. Waiting for response..."
             elif "GAME_OVER" in message:
                 end_game_message = message.split(":", 1)[1]
                 ui_mode = "end"
@@ -263,10 +291,18 @@ def listen_to_server():
                     legal_moves_for_selected = []
                 else:
                     legal_moves_for_selected = [tuple(map(int, m.split(','))) for m in payload.split('|')]
-            elif "HISTORY:" in message:
+            elif "HISTORY_LIST:" in message:
+                payload = message.split(":", 1)[1]
+                match_history_list = []
+                if payload:
+                    for item in payload.split("|"):
+                        opponent, result, timestamp = item.split(",")
+                        match_history_list.append({"opponent": opponent, "result": result, "timestamp": timestamp})
+                ui_mode = "history_list"
+            elif "HISTORY_GAME:" in message:
                 payload = message.split(":", 1)[1]
                 history_moves = [m for m in payload.split("|") if m]
-                history_index = len(history_moves)
+                history_index = 0  # Start from move 0 (initial position)
                 history_mode = True
                 ui_mode = "history_board"
                 load_history_position(history_index)
@@ -281,18 +317,17 @@ def draw_board(win):
         for display_col in range(COLS):
             color = WHITE_COLOR if (display_row + display_col) % 2 == 0 else BROWN_COLOR
             board_row, board_col = to_board_coords(display_row, display_col)
-            if selected_square == (board_row, board_col):
+            
+            # Check if this square is a legal move destination
+            if ui_mode == "game" and selected_square and (board_row, board_col) in legal_moves_for_selected:
+                color = LEGAL_MOVE_COLOR
+            elif selected_square == (board_row, board_col):
                 color = SELECTED_COLOR
+            
             pygame.draw.rect(win, color, (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE, SQUARE_SIZE, SQUARE_SIZE))
             
-            # Highlight legal moves
-            if (board_row, board_col) in legal_moves_for_selected:
-                s = pygame.Surface((SQUARE_SIZE, SQUARE_SIZE), pygame.SRCALPHA)
-                pygame.draw.circle(s, LEGAL_MOVE_HINT_COLOR, (SQUARE_SIZE // 2, SQUARE_SIZE // 2), 15)
-                win.blit(s, (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE))
-
-            # Highlight premove
-            if premove and ((board_row, board_col) == premove[0] or (board_row, board_col) == premove[1]):
+            # Highlight premove (only in live game, not history)
+            if ui_mode == "game" and premove and ((board_row, board_col) == premove[0] or (board_row, board_col) == premove[1]):
                 s = pygame.Surface((SQUARE_SIZE, SQUARE_SIZE), pygame.SRCALPHA)
                 s.fill(PREMOVE_COLOR)
                 win.blit(s, (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE))
@@ -302,11 +337,47 @@ def draw_board(win):
                 text_color = (255, 255, 255) if piece.isupper() else (0, 0, 0)
                 text = PIECE_FONT.render(piece.upper(), True, text_color)
                 win.blit(text, (display_col * SQUARE_SIZE + (SQUARE_SIZE - text.get_width()) // 2, display_row * SQUARE_SIZE + (SQUARE_SIZE - text.get_height()) // 2))
-    if ui_mode == "game":
-        resign_btn = pygame.Rect(WIDTH - 130, HEIGHT - 46, 120, 36)
-        draw_button(win, resign_btn, "Resign")
-        return resign_btn
     return None
+
+def draw_game_panel(win):
+    # Draw side panel background
+    pygame.draw.rect(win, PANEL_COLOR, (BOARD_SIZE, 0, PANEL_WIDTH, HEIGHT))
+    pygame.draw.line(win, GOLD_TEXT, (BOARD_SIZE, 0), (BOARD_SIZE, HEIGHT), 3)
+    
+    # Draw game info
+    panel_center = BOARD_SIZE + PANEL_WIDTH // 2
+    draw_text(win, "Game Info", (panel_center, 20), GOLD_TEXT, center=True, font=UI_FONT)
+    
+    y_offset = 70
+    color_text = f"You: {player_color}"
+    draw_text(win, color_text, (BOARD_SIZE + 15, y_offset), LIGHT_TEXT, font=SMALL_FONT)
+    y_offset += 40
+    
+    turn_text = f"Turn: {'Your Turn' if my_turn else 'Waiting...'}"
+    turn_color = (100, 255, 100) if my_turn else (255, 100, 100)
+    draw_text(win, turn_text, (BOARD_SIZE + 15, y_offset), turn_color, font=SMALL_FONT)
+    y_offset += 70
+    
+    draw_text(win, "Controls", (panel_center, y_offset), GOLD_TEXT, center=True, font=UI_FONT)
+    y_offset += 40
+    
+    controls_text = [
+        "Click: Select",
+        "Click: Move",
+        "ESC: Clear"
+    ]
+    for control in controls_text:
+        draw_text(win, control, (BOARD_SIZE + 15, y_offset), LIGHT_TEXT, font=SMALL_FONT)
+        y_offset += 35
+    
+    # Action buttons
+    resign_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 110, (PANEL_WIDTH - 30) // 2 - 5, 40)
+    draw_btn = pygame.Rect(BOARD_SIZE + 15 + (PANEL_WIDTH - 30) // 2 + 5, HEIGHT - 110, (PANEL_WIDTH - 30) // 2 - 5, 40)
+    
+    draw_button(win, resign_btn, "Resign")
+    draw_button(win, draw_btn, "Offer Draw")
+    
+    return resign_btn, draw_btn
 
 def get_square_under_mouse(pos):
     x, y = pos
@@ -314,8 +385,18 @@ def get_square_under_mouse(pos):
     col = x // SQUARE_SIZE
     return to_board_coords(row, col)
 
+def draw_draw_offer_ui(win):
+    win.fill(NAVY_BLUE)
+    draw_text(win, "Draw Offer", (WIDTH // 2, 150), GOLD_TEXT, center=True)
+    draw_text(win, "Opponent offered a draw", (WIDTH // 2, 220), LIGHT_TEXT, center=True)
+    accept_btn = pygame.Rect(150, 300, 140, 40)
+    decline_btn = pygame.Rect(410, 300, 140, 40)
+    draw_button(win, accept_btn, "Accept")
+    draw_button(win, decline_btn, "Decline")
+    return accept_btn, decline_btn
+
 def main():
-    global selected_square, history_index, history_mode, auth_username, auth_password, auth_field, ui_mode, room_code, room_action, menu_message, legal_moves_for_selected, premove
+    global selected_square, history_index, history_mode, auth_username, auth_password, auth_field, ui_mode, room_code, room_action, menu_message, legal_moves_for_selected, premove, history_moves
     pygame.init()
     win = pygame.display.set_mode((WIDTH, HEIGHT))
     pygame.display.set_caption("PacketChess")
@@ -358,7 +439,7 @@ def main():
                     elif join_btn.collidepoint(event.pos):
                         ui_mode, room_action, room_code, menu_message = "room", "join", "", ""
                     elif hist_btn.collidepoint(event.pos):
-                        send_secure(client, "HISTORY_REQUEST")
+                        send_secure(client, "HISTORY_LIST_REQUEST")
             elif ui_mode == "room":
                 submit_btn, back_btn, code_rect = draw_room_ui(win)
                 if event.type == pygame.MOUSEBUTTONDOWN:
@@ -373,48 +454,137 @@ def main():
                 back_btn = draw_end_game_ui(win)
                 if event.type == pygame.MOUSEBUTTONDOWN and back_btn.collidepoint(event.pos):
                     ui_mode = "menu"
+            elif ui_mode == "history_list":
+                back_btn, match_buttons = draw_history_list_ui(win)
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    if back_btn.collidepoint(event.pos):
+                        ui_mode = "menu"
+                        match_history_list = []
+                    else:
+                        for rect, timestamp in match_buttons:
+                            if rect.collidepoint(event.pos):
+                                send_secure(client, f"HISTORY_GAME_REQUEST:{timestamp}")
+                                break
             elif ui_mode == "history_board":
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_LEFT and history_index > 0:
-                        history_index -= 1; load_history_position(history_index)
+                        history_index -= 1
+                        load_history_position(history_index)
                     elif event.key == pygame.K_RIGHT and history_index < len(history_moves):
-                        history_index += 1; load_history_position(history_index)
+                        history_index += 1
+                        load_history_position(history_index)
                     elif event.key == pygame.K_ESCAPE:
                         ui_mode = "menu"
+                        history_moves = []
+                        history_index = 0
+                elif event.type == pygame.MOUSEBUTTONDOWN:
+                    prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
+                    next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55, PANEL_WIDTH - 30, 35)
+                    if prev_btn.collidepoint(event.pos) and history_index > 0:
+                        history_index -= 1
+                        load_history_position(history_index)
+                    elif next_btn.collidepoint(event.pos) and history_index < len(history_moves):
+                        history_index += 1
+                        load_history_position(history_index)
+            elif ui_mode == "draw_offer":
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    accept_btn, decline_btn = draw_draw_offer_ui(win)
+                    if accept_btn.collidepoint(event.pos):
+                        send_secure(client, "ACCEPT_DRAW")
+                    elif decline_btn.collidepoint(event.pos):
+                        send_secure(client, "DECLINE_DRAW")
+
             elif ui_mode == "game":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    resign_btn = draw_board(win)
-                    if resign_btn and resign_btn.collidepoint(event.pos):
+                    # Always get button positions
+                    resign_btn, draw_btn = draw_game_panel(win)
+                    
+                    # Check if clicking on buttons first (always clickable)
+                    if resign_btn.collidepoint(event.pos):
                         send_secure(client, "RESIGN")
                         continue
-
-                    row, col = get_square_under_mouse(event.pos)
-                    if selected_square is None:
-                        if (row, col) in board_state:
-                            selected_square = (row, col)
-                            if my_turn: # Only request legal moves if it's our turn
-                                send_secure(client, f"GET_LEGAL_MOVES:{row},{col}")
-                    else:
-                        if my_turn:
-                            move = f"{selected_square[0]},{selected_square[1]}->{row},{col}"
-                            send_secure(client, f"MOVE:{move}")
-                        else: # It's not our turn, so this is a premove
-                            premove = (selected_square, (row, col))
+                    elif draw_btn.collidepoint(event.pos):
+                        send_secure(client, "OFFER_DRAW")
+                        continue
+                    
+                    # Only process board clicks if clicking on board area
+                    if event.pos[0] < BOARD_SIZE:
+                        row, col = get_square_under_mouse(event.pos)
                         
+                        if selected_square is None:
+                            # Selecting a piece
+                            if (row, col) in board_state:
+                                selected_square = (row, col)
+                                legal_moves_for_selected = []  # Clear previous moves
+                                if my_turn:  # Only request legal moves if it's our turn
+                                    send_secure(client, f"GET_LEGAL_MOVES:{row},{col}")
+                        else:
+                            # Making a move or clicking another piece
+                            if (row, col) == selected_square:
+                                # Deselect if clicking same square
+                                selected_square = None
+                                legal_moves_for_selected = []
+                            elif (row, col) in legal_moves_for_selected and my_turn:
+                                # Valid move to a legal square
+                                move = f"{selected_square[0]},{selected_square[1]}->{row},{col}"
+                                send_secure(client, f"MOVE:{move}")
+                                selected_square = None
+                                legal_moves_for_selected = []
+                            elif (row, col) in board_state:
+                                # Clicking another piece - select it instead
+                                selected_square = (row, col)
+                                legal_moves_for_selected = []
+                                if my_turn:
+                                    send_secure(client, f"GET_LEGAL_MOVES:{row},{col}")
+                            else:
+                                # Clicking empty square when not a legal move and not our turn (premove)
+                                if not my_turn and (row, col) != selected_square:
+                                    premove = (selected_square, (row, col))
+                                    selected_square = None
+                                    legal_moves_for_selected = []
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
                         selected_square = None
                         legal_moves_for_selected = []
+                        premove = None
 
         win.fill(NAVY_BLUE)
-        if ui_mode == "auth": draw_auth_ui(win)
-        elif ui_mode == "menu": draw_menu_ui(win)
-        elif ui_mode == "room": draw_room_ui(win)
-        elif ui_mode == "waiting": draw_waiting_ui(win)
-        elif ui_mode == "end": draw_end_game_ui(win)
+        if ui_mode == "auth": 
+            draw_auth_ui(win)
+        elif ui_mode == "menu": 
+            draw_menu_ui(win)
+        elif ui_mode == "room": 
+            draw_room_ui(win)
+        elif ui_mode == "waiting": 
+            draw_waiting_ui(win)
+        elif ui_mode == "draw_offer":
+            draw_draw_offer_ui(win)
+        elif ui_mode == "end": 
+            draw_end_game_ui(win)
+        elif ui_mode == "history_list": 
+            draw_history_list_ui(win)
         elif ui_mode == "history_board":
             draw_board(win)
-            draw_history_ui(win)
-        elif ui_mode == "game": draw_board(win)
+            # Draw history controls on side panel
+            pygame.draw.rect(win, PANEL_COLOR, (BOARD_SIZE, 0, PANEL_WIDTH, HEIGHT))
+            pygame.draw.line(win, GOLD_TEXT, (BOARD_SIZE, 0), (BOARD_SIZE, HEIGHT), 3)
+            
+            panel_center = BOARD_SIZE + PANEL_WIDTH // 2
+            draw_text(win, "Match Replay", (panel_center, 20), GOLD_TEXT, center=True, font=UI_FONT)
+            draw_text(win, f"Move: {history_index}/{len(history_moves)}", (BOARD_SIZE + 15, 80), LIGHT_TEXT, font=SMALL_FONT)
+            draw_text(win, "LEFT/RIGHT: Navigate", (BOARD_SIZE + 15, 120), LIGHT_TEXT, font=SMALL_FONT)
+            draw_text(win, "ESC: Back to Menu", (BOARD_SIZE + 15, 150), LIGHT_TEXT, font=SMALL_FONT)
+            
+            # Navigation buttons
+            prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
+            next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55, PANEL_WIDTH - 30, 35)
+            draw_button(win, prev_btn, "◀ Previous")
+            draw_button(win, next_btn, "Next ▶")
+        elif ui_mode == "game": 
+            draw_board(win)
+            draw_game_panel(win)
         pygame.display.flip()
+        clock.tick(60)
 
 if __name__ == "__main__":
     main()
