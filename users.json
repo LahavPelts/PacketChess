@@ -2,8 +2,8 @@
     "123": {
         "password_hash": "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
         "wins": 6,
-        "losses": 3,
-        "draws": 0,
+        "losses": 4,
+        "draws": 1,
         "match_history": [
             {
                 "opponent": "1234",
@@ -55,6 +55,24 @@
                 "opponent": "1234",
                 "result": "loss",
                 "timestamp": "2026-06-01T21:32:21.333542",
+                "moves": []
+            },
+            {
+                "opponent": "1234",
+                "result": "draw",
+                "timestamp": "2026-06-01T21:49:47.514510",
+                "moves": [
+                    "6,4->4,4",
+                    "1,4->3,4",
+                    "6,5->5,5",
+                    "1,3->2,3",
+                    "7,6->5,7"
+                ]
+            },
+            {
+                "opponent": "12345",
+                "result": "loss",
+                "timestamp": "2026-06-01T22:02:05.153234",
                 "moves": []
             }
         ]
@@ -63,7 +81,7 @@
         "password_hash": "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4",
         "wins": 2,
         "losses": 4,
-        "draws": 0,
+        "draws": 1,
         "match_history": [
             {
                 "opponent": "123",
@@ -104,13 +122,33 @@
                 "result": "win",
                 "timestamp": "2026-06-01T21:32:21.333542",
                 "moves": []
+            },
+            {
+                "opponent": "123",
+                "result": "draw",
+                "timestamp": "2026-06-01T21:49:47.514510",
+                "moves": [
+                    "6,4->4,4",
+                    "1,4->3,4",
+                    "6,5->5,5",
+                    "1,3->2,3",
+                    "7,6->5,7"
+                ]
             }
         ]
     },
     "12345": {
         "password_hash": "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5",
-        "wins": 0,
+        "wins": 1,
         "losses": 1,
-        "draws": 0
+        "draws": 0,
+        "match_history": [
+            {
+                "opponent": "123",
+                "result": "win",
+                "timestamp": "2026-06-01T22:02:05.153234",
+                "moves": []
+            }
+        ]
     }
 }

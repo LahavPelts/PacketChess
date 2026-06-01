@@ -2,89 +2,112 @@ import json
 import hashlib
 import os
 
-DB_FILE = 'users.json'
+DB_FILE = "users.json"
 
-def get_users():
+
+def _get_users() -> dict:
     if not os.path.exists(DB_FILE):
         return {}
     try:
-        with open(DB_FILE, 'r') as f:
+        with open(DB_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError):
+    except (json.JSONDecodeError, OSError):
         return {}
 
-def save_users(users):
-    with open(DB_FILE, 'w') as f:
+
+def _save_users(users: dict) -> None:
+    with open(DB_FILE, "w", encoding="utf-8") as f:
         json.dump(users, f, indent=4)
 
-def hash_password(password):
+
+def _hash_password(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
-def signup_user(username, password):
-    users = get_users()
+
+def signup_user(username: str, password: str) -> bool:
+    """Create a new user. Returns False if the username already exists."""
+    users = _get_users()
     if username in users:
         return False
     users[username] = {
-        "password_hash": hash_password(password),
+        "password_hash": _hash_password(password),
         "wins": 0,
         "losses": 0,
         "draws": 0,
-        "match_history": []
+        "match_history": [],
     }
-    save_users(users)
+    _save_users(users)
     return True
 
-def verify_user(username, password):
-    users = get_users()
+
+def verify_user(username: str, password: str) -> bool:
+    users = _get_users()
     user = users.get(username)
-    if user and user["password_hash"] == hash_password(password):
-        return True
-    return False
+    return bool(user and user["password_hash"] == _hash_password(password))
 
-def update_stats_and_history(p1_user, p2_user, p1_result, p2_result, timestamp, moves):
-    users = get_users()
-    if p1_user in users:
-        if p1_result == "win": users[p1_user]["wins"] += 1
-        elif p1_result == "loss": users[p1_user]["losses"] += 1
-        else: users[p1_user]["draws"] += 1
-        users[p1_user].setdefault("match_history", []).append({
-            "opponent": p2_user, "result": p1_result, "timestamp": timestamp, "moves": moves
-        })
-    
-    if p2_user in users:
-        if p2_result == "win": users[p2_user]["wins"] += 1
-        elif p2_result == "loss": users[p2_user]["losses"] += 1
-        else: users[p2_user]["draws"] += 1
-        users[p2_user].setdefault("match_history", []).append({
-            "opponent": p1_user, "result": p2_result, "timestamp": timestamp, "moves": moves
-        })
-    
-    save_users(users)
 
-def get_user_stats(username):
-    users = get_users()
+def get_user_stats(username: str) -> dict | None:
+    users = _get_users()
     user = users.get(username)
     if user:
         return {
-            "wins": user.get("wins", 0),
+            "wins":   user.get("wins",   0),
             "losses": user.get("losses", 0),
-            "draws": user.get("draws", 0),
+            "draws":  user.get("draws",  0),
         }
     return None
 
-def get_match_history_list(username):
-    users = get_users()
-    user = users.get(username)
-    if user and "match_history" in user:
-        # Return a list of summaries, not the full move list
-        return [{"opponent": m["opponent"], "result": m["result"], "timestamp": m["timestamp"]} for m in user["match_history"]]
-    return []
 
-def get_match_moves(username, timestamp):
-    users = get_users()
+def update_stats_and_history(
+    p1_user: str,
+    p2_user: str,
+    p1_result: str,
+    p2_result: str,
+    timestamp: str,
+    moves: list[str],
+) -> None:
+    users = _get_users()
+
+    for username, result, opponent in (
+        (p1_user, p1_result, p2_user),
+        (p2_user, p2_result, p1_user),
+    ):
+        if username not in users:
+            continue
+        if result == "win":
+            users[username]["wins"] += 1
+        elif result == "loss":
+            users[username]["losses"] += 1
+        else:
+            users[username]["draws"] += 1
+        users[username].setdefault("match_history", []).append({
+            "opponent": opponent,
+            "result":   result,
+            "timestamp": timestamp,
+            "moves":    moves,
+        })
+
+    _save_users(users)
+
+
+def get_match_history_list(username: str) -> list[dict]:
+    """Return a list of match summaries (no move data) for the given user."""
+    users = _get_users()
     user = users.get(username)
-    if user and "match_history" in user:
-        for match in user["match_history"]:
-            if match["timestamp"] == timestamp:
-                return match["moves"]
+    if not user:
+        return []
+    return [
+        {"opponent": m["opponent"], "result": m["result"], "timestamp": m["timestamp"]}
+        for m in user.get("match_history", [])
+    ]
+
+
+def get_match_moves(username: str, timestamp: str) -> list[str]:
+    users = _get_users()
+    user = users.get(username)
+    if not user:
+        return []
+    for match in user.get("match_history", []):
+        if match["timestamp"] == timestamp:
+            return match["moves"]
     return []
