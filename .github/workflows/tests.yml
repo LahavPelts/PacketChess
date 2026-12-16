@@ -14,3 +14,5 @@ jobs:
           python-version: "3.12"
       - run: pip install chess pytest
       - run: python -m pytest -q
+      - name: Lint (syntax errors and undefined names)
+        run: pip install ruff && ruff check --select E9,F63,F7,F82 .
