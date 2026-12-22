@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Local data: user accounts and match history
+users.json
+
+# Editor settings
+.idea/
+.vscode/
