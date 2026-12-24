@@ -2,8 +2,7 @@
 
 Online two-player chess in Python: a multithreaded socket server, a Pygame client, and a custom text protocol with encrypted messages.
 
-<!-- Screenshot: record the lobby and a game, save it as assets/demo.gif, then uncomment the next line. -->
-<!-- ![PacketChess demo](assets/demo.gif) -->
+![A full game: log in, join the queue, play to checkmate, then replay it from the match history](assets/demo.gif)
 
 ![tests](https://github.com/LahavPelts/PacketChess/actions/workflows/tests.yml/badge.svg)
 
@@ -12,18 +11,18 @@ Online two-player chess in Python: a multithreaded socket server, a Pygame clien
 - **Accounts:** sign up and log in; wins, losses, draws and full match history are saved per player.
 - **Matchmaking:** join a public queue, or create a private room with a code and share it with a friend.
 - **Server-side rules:** every move is checked on the server with [python-chess](https://python-chess.readthedocs.io/), so a modified client can't cheat.
-- **In-game:** legal-move highlights, pawn auto-promotion, resign, and draw offers.
+- **In-game:** legal-move highlights, premoves, castling, en passant, automatic promotion to a queen, draw offers, and resigning at any time.
 - **Replays:** browse your past games and step through their moves.
 - **Encrypted messages:** everything between client and server is encrypted (see [Security](#security)).
 
 ## How it works
 
 ```
-client.py (Pygame)  <── TCP, port 5555 ──>  server.py
-                                             ├─ one thread per connected player (login + lobby)
-                                             ├─ one thread per game session
-                                             ├─ chess_logic.py  (move validation)
-                                             └─ database.py     (users.json: accounts, stats, history)
+client.py  (Pygame)  <── TCP, port 5555 ──>  server.py
+ ├─ board.py   (what the board looks like)    ├─ one thread per connected player (login + lobby)
+ └─ pieces.py  (draws the pieces)             ├─ one thread per game
+                                              ├─ chess_logic.py  (move validation)
+                                              └─ database.py     (users.json: accounts, stats, history)
 ```
 
 ### Protocol
@@ -40,6 +39,10 @@ Every message is plain text, `CODE:payload`, for example:
 | server → both | `MOVE_VALID:…` / `OPPONENT_MOVE:…` / `GAME_OVER:…` | game updates |
 
 Errors carry a numeric code, e.g. `AUTH_FAIL:01` (wrong password) or `MOVE_INVALID:05` (illegal move). The full list is at the top of `server.py`.
+
+TCP delivers a stream, not separate messages, so two messages can arrive in one read. Both sides peek at the socket and take exactly one line at a time, which leaves the next message in place.
+
+During a game the server listens to both players at once with `select`, so it notices right away when someone resigns or disconnects, even on the other player's turn.
 
 On the wire, each message is encrypted and sent as one line: `salt.nonce.ciphertext\n`, each part base64-encoded.
 
@@ -67,7 +70,12 @@ pip install chess pytest
 python -m pytest
 ```
 
-The tests cover sign-up, login, password hashing (including upgrading old accounts), stats and match history, and move validation. They run automatically on every push.
+- `test_server.py` plays against the real server over real sockets: private rooms, a full game, draw offers, resigning, disconnecting, and broken or badly timed messages.
+- `test_board.py` plays 200 random games and checks after every move that the client draws exactly what the server's board says.
+- `test_database.py` covers accounts, password hashing (including upgrading old accounts), stats, and many players saving at the same moment.
+- `test_chess_logic.py` covers move validation.
+
+They run automatically on every push.
 
 ## What I learned
 

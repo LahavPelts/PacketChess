@@ -5,8 +5,14 @@ import hashlib
 import hmac
 import json
 import os
+import threading
+import time
 
 DB_FILE = "users.json"
+
+# The server runs a thread per player. Reading the file, changing it and saving it must happen
+# as one step, or two players finishing at the same moment overwrite each other's changes.
+_lock = threading.RLock()
 
 
 def _get_users() -> dict:
@@ -15,13 +21,20 @@ def _get_users() -> dict:
     try:
         with open(DB_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    except (json.JSONDecodeError, OSError):
+    except ValueError:
+        # Starting over without a copy would erase every account on the next save.
+        copy = f"{DB_FILE}.damaged-{int(time.time())}"
+        os.replace(DB_FILE, copy)
+        print(f"[DATABASE] {DB_FILE} can't be read. Kept it as {copy} and started a new one.")
         return {}
 
 
 def _save_users(users: dict) -> None:
-    with open(DB_FILE, "w", encoding="utf-8") as f:
+    """Write a new file and swap it in, so a crash halfway can't leave half a file."""
+    temporary = f"{DB_FILE}.tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
         json.dump(users, f, indent=4)
+    os.replace(temporary, DB_FILE)
 
 
 # Passwords are stored as "scrypt$n$r$p$salt$hash" (salt and hash in base64).
@@ -69,37 +82,45 @@ def _check_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+def _get_user(username: str) -> dict | None:
+    with _lock:
+        return _get_users().get(username)
+
+
 def signup_user(username: str, password: str) -> bool:
     """Create a new user. Returns False if the username already exists."""
-    users = _get_users()
-    if username in users:
-        return False
-    users[username] = {
-        "password_hash": _hash_password(password),
-        "wins": 0,
-        "losses": 0,
-        "draws": 0,
-        "match_history": [],
-    }
-    _save_users(users)
-    return True
+    password_hash = _hash_password(password)  # slow on purpose, so do it before taking the lock
+    with _lock:
+        users = _get_users()
+        if username in users:
+            return False
+        users[username] = {
+            "password_hash": password_hash,
+            "wins": 0,
+            "losses": 0,
+            "draws": 0,
+            "match_history": [],
+        }
+        _save_users(users)
+        return True
 
 
 def verify_user(username: str, password: str) -> bool:
-    users = _get_users()
-    user = users.get(username)
+    user = _get_user(username)
     if not user or not _check_password(password, user["password_hash"]):
         return False
     # Upgrade old unsalted SHA-256 hashes the first time the user logs in.
     if _is_legacy_hash(user["password_hash"]):
-        user["password_hash"] = _hash_password(password)
-        _save_users(users)
+        password_hash = _hash_password(password)
+        with _lock:
+            users = _get_users()
+            users[username]["password_hash"] = password_hash
+            _save_users(users)
     return True
 
 
 def get_user_stats(username: str) -> dict | None:
-    users = _get_users()
-    user = users.get(username)
+    user = _get_user(username)
     if user:
         return {
             "wins":   user.get("wins",   0),
@@ -117,34 +138,34 @@ def update_stats_and_history(
     timestamp: str,
     moves: list[str],
 ) -> None:
-    users = _get_users()
+    with _lock:
+        users = _get_users()
 
-    for username, result, opponent in (
-        (p1_user, p1_result, p2_user),
-        (p2_user, p2_result, p1_user),
-    ):
-        if username not in users:
-            continue
-        if result == "win":
-            users[username]["wins"] += 1
-        elif result == "loss":
-            users[username]["losses"] += 1
-        else:
-            users[username]["draws"] += 1
-        users[username].setdefault("match_history", []).append({
-            "opponent": opponent,
-            "result":   result,
-            "timestamp": timestamp,
-            "moves":    moves,
-        })
+        for username, result, opponent in (
+            (p1_user, p1_result, p2_user),
+            (p2_user, p2_result, p1_user),
+        ):
+            if username not in users:
+                continue
+            if result == "win":
+                users[username]["wins"] += 1
+            elif result == "loss":
+                users[username]["losses"] += 1
+            else:
+                users[username]["draws"] += 1
+            users[username].setdefault("match_history", []).append({
+                "opponent": opponent,
+                "result":   result,
+                "timestamp": timestamp,
+                "moves":    moves,
+            })
 
-    _save_users(users)
+        _save_users(users)
 
 
 def get_match_history_list(username: str) -> list[dict]:
     """Return a list of match summaries (no move data) for the given user."""
-    users = _get_users()
-    user = users.get(username)
+    user = _get_user(username)
     if not user:
         return []
     return [
@@ -154,8 +175,7 @@ def get_match_history_list(username: str) -> list[dict]:
 
 
 def get_match_moves(username: str, timestamp: str) -> list[str]:
-    users = _get_users()
-    user = users.get(username)
+    user = _get_user(username)
     if not user:
         return []
     for match in user.get("match_history", []):

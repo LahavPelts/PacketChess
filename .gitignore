@@ -5,7 +5,7 @@ __pycache__/
 .pytest_cache/
 
 # Local data: user accounts and match history
-users.json
+users.json*
 
 # Editor settings
 .idea/
