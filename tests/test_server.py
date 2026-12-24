@@ -61,6 +61,7 @@ def join(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_FILE", str(tmp_path / "users.json"))
     server.waiting_players.clear()
     server.rooms.clear()
+    already_running = set(threading.enumerate())
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     players = []
@@ -80,9 +81,14 @@ def join(tmp_path, monkeypatch):
         return players[-1]
 
     yield connect
+    listener.shutdown(socket.SHUT_RDWR)  # wakes up accept()
     listener.close()
     for player in players:
         player.close()
+    # A game that just ended may still be saving its result. Let it finish before the next test.
+    for thread in set(threading.enumerate()) - already_running:
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "a server thread never finished"
 
 
 def start_game(join) -> tuple[Player, Player]:
