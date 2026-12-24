@@ -10,6 +10,8 @@ import sys
 import base64
 import os
 import hashlib
+
+import board
  
 # ── Window / board constants ──────────────────────────────────────────────────
 WIDTH, HEIGHT   = 900, 600
@@ -105,13 +107,15 @@ def send_secure(sock: socket.socket, message: str) -> None:
  
  
 def recv_secure(sock: socket.socket) -> str | None:
+    # One recv can hold two messages (a last move and GAME_OVER, for example). Peek first and take
+    # only up to the newline, so the next message stays in the socket for the next call.
     data = b""
-    while b"\n" not in data:
-        chunk = sock.recv(4096)
-        if not chunk:
+    while not data.endswith(b"\n"):
+        waiting = sock.recv(4096, socket.MSG_PEEK)
+        if not waiting:
             return None
-        data += chunk
-    line, _, _ = data.partition(b"\n")
+        data += sock.recv(waiting.find(b"\n") + 1 or len(waiting))
+    line = data[:-1]
     salt_b64, nonce_b64, ct_b64 = line.decode("utf-8").split(".", 2)
     salt       = base64.b64decode(salt_b64)
     nonce      = base64.b64decode(nonce_b64)
@@ -274,23 +278,12 @@ def draw_game_panel(win):
  
  
 # ── Board helpers ─────────────────────────────────────────────────────────────
-def setup_board() -> dict:
-    state = {}
-    back_row = ["R", "N", "B", "Q", "K", "B", "N", "R"]
-    for c in range(8):
-        state[(0, c)] = back_row[c].lower()
-        state[(1, c)] = "p"
-        state[(6, c)] = "P"
-        state[(7, c)] = back_row[c]
-    return state
- 
- 
-board_state = setup_board()
+board_state = board.setup_board()
  
  
 def reset_board():
     global board_state
-    board_state = setup_board()
+    board_state = board.setup_board()
  
  
 def is_flipped() -> bool:
@@ -303,18 +296,10 @@ def to_board_coords(display_row: int, display_col: int) -> tuple[int, int]:
     return display_row, display_col
  
  
-def apply_move(move: str) -> None:
-    start_str, end_str = move.split("->")
-    start = tuple(map(int, start_str.split(",")))
-    end   = tuple(map(int, end_str.split(",")))
-    if start in board_state:
-        board_state[end] = board_state.pop(start)
- 
- 
 def load_history_position(index: int) -> None:
     reset_board()
     for move in history_moves[:index]:
-        apply_move(move)
+        board.apply_move(board_state, move)
  
  
 def get_square_under_mouse(pos: tuple) -> tuple[int, int]:
@@ -439,6 +424,8 @@ def listen_to_server():
                 error_code = message.split(":")[1] if ":" in message else "01"
                 if error_code == "02":
                     auth_message = "Username already taken. Try another."
+                elif error_code == "08":
+                    auth_message = "Use 1-20 characters, without : , or |"
                 else:
                     auth_message = "Login failed. Check credentials."
  
@@ -458,7 +445,7 @@ def listen_to_server():
 
             elif message.startswith("OPPONENT_MOVE:"):
                 move = message.split(":", 1)[1]
-                apply_move(move)
+                board.apply_move(board_state, move)
                 my_turn = True
                 legal_moves_for_selected = []
                 if premove:
@@ -469,7 +456,7 @@ def listen_to_server():
  
             elif message.startswith("MOVE_VALID:"):
                 move = message.split(":", 1)[1]
-                apply_move(move)
+                board.apply_move(board_state, move)
                 my_turn = False
  
             elif base_msg == "MOVE_INVALID":
