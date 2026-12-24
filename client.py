@@ -12,6 +12,7 @@ import os
 import hashlib
 
 import board
+from pieces import piece_image
  
 # ── Window / board constants ──────────────────────────────────────────────────
 WIDTH, HEIGHT   = 900, 600
@@ -30,6 +31,36 @@ LIGHT_TEXT           = (220, 220, 255)
 GOLD_TEXT            = (255, 215,   0)
 PREMOVE_COLOR        = (255, 165,   0, 100)
 PANEL_COLOR          = ( 20,  20,  50)
+ 
+# ── Buttons and boxes (used for drawing and for clicks) ───────────────────────
+MIDDLE = WIDTH // 2
+
+AUTH_USER    = pygame.Rect(MIDDLE - 150, 150, 300, 40)
+AUTH_PASS    = pygame.Rect(MIDDLE - 150, 210, 300, 40)
+AUTH_LOGIN   = pygame.Rect(MIDDLE - 150, 280, 140, 40)
+AUTH_SIGNUP  = pygame.Rect(MIDDLE + 10,  280, 140, 40)
+
+MENU_QUEUE   = pygame.Rect(MIDDLE - 100, 160, 200, 40)
+MENU_CREATE  = pygame.Rect(MIDDLE - 100, 220, 200, 40)
+MENU_JOIN    = pygame.Rect(MIDDLE - 100, 280, 200, 40)
+MENU_HISTORY = pygame.Rect(MIDDLE - 100, 340, 200, 40)
+
+ROOM_CODE    = pygame.Rect(MIDDLE - 150, 200, 300, 40)
+ROOM_SUBMIT  = pygame.Rect(MIDDLE - 150, 270, 140, 40)
+ROOM_BACK    = pygame.Rect(MIDDLE + 10,  270, 140, 40)
+
+END_BACK     = pygame.Rect(MIDDLE - 100, 300, 200, 40)
+HISTORY_BACK = pygame.Rect(MIDDLE - 100, HEIGHT - 60, 200, 40)
+
+DRAW_ACCEPT  = pygame.Rect(MIDDLE - 150, 300, 140, 40)
+DRAW_DECLINE = pygame.Rect(MIDDLE + 10,  300, 140, 40)
+
+HALF_PANEL   = (PANEL_WIDTH - 30) // 2
+GAME_RESIGN  = pygame.Rect(BOARD_SIZE + 15,                  HEIGHT - 110, HALF_PANEL - 5, 40)
+GAME_DRAW    = pygame.Rect(BOARD_SIZE + 15 + HALF_PANEL + 5, HEIGHT - 110, HALF_PANEL - 5, 40)
+
+REPLAY_PREV  = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
+REPLAY_NEXT  = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55,  PANEL_WIDTH - 30, 35)
  
 # ── Network setup ─────────────────────────────────────────────────────────────
 SERVER_PORT = 5555
@@ -126,7 +157,6 @@ def recv_secure(sock: socket.socket) -> str | None:
  
 # ── Fonts ─────────────────────────────────────────────────────────────────────
 pygame.font.init()
-PIECE_FONT = pygame.font.SysFont("Arial", 40, bold=True)
 UI_FONT    = pygame.font.SysFont("Arial", 28, bold=True)
 SMALL_FONT = pygame.font.SysFont("Arial", 18)
  
@@ -142,9 +172,10 @@ def draw_text(win, text, pos, color=LIGHT_TEXT, font=None, center=False):
     win.blit(surf, (x, y))
  
  
-def draw_button(win, rect, text):
+def draw_button(win, rect, text, font=None):
     pygame.draw.rect(win, (70, 70, 90), rect, border_radius=8)
-    draw_text(win, text, (rect.centerx, rect.y + 5), font=UI_FONT, center=True)
+    font = font or (UI_FONT if UI_FONT.size(text)[0] <= rect.width - 16 else SMALL_FONT)
+    draw_text(win, text, (rect.centerx, rect.centery - font.get_height() // 2), font=font, center=True)
  
  
 def draw_input_box(win, rect, text, active):
@@ -157,17 +188,12 @@ def draw_input_box(win, rect, text, active):
 def draw_auth_ui(win):
     win.fill(NAVY_BLUE)
     draw_text(win, "PacketChess", (WIDTH // 2, 50), GOLD_TEXT, center=True)
-    user_rect  = pygame.Rect(150, 150, 300, 40)
-    pass_rect  = pygame.Rect(150, 210, 300, 40)
-    login_btn  = pygame.Rect(150, 280, 140, 40)
-    signup_btn = pygame.Rect(310, 280, 140, 40)
-    draw_input_box(win, user_rect, f"User: {auth_username}", auth_field == "username")
-    draw_input_box(win, pass_rect, f"Pass: {'*' * len(auth_password)}", auth_field == "password")
-    draw_button(win, login_btn,  "Login")
-    draw_button(win, signup_btn, "Sign Up")
+    draw_input_box(win, AUTH_USER, f"User: {auth_username}", auth_field == "username")
+    draw_input_box(win, AUTH_PASS, f"Pass: {'*' * len(auth_password)}", auth_field == "password")
+    draw_button(win, AUTH_LOGIN,  "Login")
+    draw_button(win, AUTH_SIGNUP, "Sign Up")
     if auth_message:
         draw_text(win, auth_message, (WIDTH // 2, 340), (255, 100, 100), center=True)
-    return login_btn, signup_btn, user_rect, pass_rect
  
  
 def draw_menu_ui(win):
@@ -177,30 +203,21 @@ def draw_menu_ui(win):
     draw_text(win, stats, (WIDTH // 2, 100), LIGHT_TEXT, font=SMALL_FONT, center=True)
     if end_game_message:
         draw_text(win, end_game_message, (WIDTH // 2, 130), (180, 255, 180), font=SMALL_FONT, center=True)
-    queue_btn  = pygame.Rect(200, 160, 200, 40)
-    create_btn = pygame.Rect(200, 220, 200, 40)
-    join_btn   = pygame.Rect(200, 280, 200, 40)
-    hist_btn   = pygame.Rect(200, 340, 200, 40)
-    draw_button(win, queue_btn,  "Join Queue")
-    draw_button(win, create_btn, "Create Room")
-    draw_button(win, join_btn,   "Join Room")
-    draw_button(win, hist_btn,   "History")
+    draw_button(win, MENU_QUEUE,  "Join Queue")
+    draw_button(win, MENU_CREATE, "Create Room")
+    draw_button(win, MENU_JOIN,   "Join Room")
+    draw_button(win, MENU_HISTORY,   "History")
     if menu_message:
         draw_text(win, menu_message, (WIDTH // 2, 400), (255, 100, 100), center=True)
-    return queue_btn, create_btn, join_btn, hist_btn
  
  
 def draw_room_ui(win):
     win.fill(NAVY_BLUE)
     action_text = "Create Room" if room_action == "create" else "Join Room"
     draw_text(win, action_text, (WIDTH // 2, 100), GOLD_TEXT, center=True)
-    code_rect  = pygame.Rect(150, 200, 300, 40)
-    submit_btn = pygame.Rect(150, 270, 140, 40)
-    back_btn   = pygame.Rect(310, 270, 140, 40)
-    draw_input_box(win, code_rect, f"Code: {room_code}", True)
-    draw_button(win, submit_btn, "Submit")
-    draw_button(win, back_btn,   "Back")
-    return submit_btn, back_btn, code_rect
+    draw_input_box(win, ROOM_CODE, f"Code: {room_code}", True)
+    draw_button(win, ROOM_SUBMIT, "Submit")
+    draw_button(win, ROOM_BACK,   "Back")
  
  
 def draw_waiting_ui(win):
@@ -212,43 +229,34 @@ def draw_end_game_ui(win):
     win.fill(NAVY_BLUE)
     draw_text(win, "Game Over",       (WIDTH // 2, 150), GOLD_TEXT,  center=True)
     draw_text(win, end_game_message,  (WIDTH // 2, 220), LIGHT_TEXT, center=True)
-    back_btn = pygame.Rect(200, 300, 200, 40)
-    draw_button(win, back_btn, "Back to Lobby")
-    return back_btn
+    draw_button(win, END_BACK, "Back to Lobby")
+ 
+ 
+def history_rows() -> list[tuple]:
+    """The matches that fit on the screen, newest first, each with its button."""
+    return [(pygame.Rect(MIDDLE - 250, 80 + 45 * row, 500, 35), match)
+            for row, match in enumerate(reversed(match_history_list[-10:]))]
  
  
 def draw_history_list_ui(win):
     win.fill(NAVY_BLUE)
     draw_text(win, "Match History", (WIDTH // 2, 30), GOLD_TEXT, center=True)
-    y_offset = 80
-    match_buttons = []
-    for match in match_history_list:
-        if y_offset > HEIGHT - 100:
-            break
+    for rect, match in history_rows():
         match_text = f"{match['result'].upper()} vs {match['opponent']} - {match['timestamp'][:10]}"
-        rect = pygame.Rect(50, y_offset, 500, 35)
-        draw_button(win, rect, "")
-        draw_text(win, match_text, (60, y_offset + 5), font=SMALL_FONT)
-        match_buttons.append((rect, match["timestamp"]))
-        y_offset += 45
-    back_btn = pygame.Rect(200, HEIGHT - 60, 200, 40)
-    draw_button(win, back_btn, "Back to Lobby")
-    return back_btn, match_buttons
+        draw_button(win, rect, match_text)
+    draw_button(win, HISTORY_BACK, "Back to Lobby")
  
  
 def draw_draw_offer_ui(win):
     win.fill(NAVY_BLUE)
     draw_text(win, "Draw Offer",              (WIDTH // 2, 150), GOLD_TEXT,  center=True)
     draw_text(win, "Opponent offered a draw", (WIDTH // 2, 220), LIGHT_TEXT, center=True)
-    accept_btn  = pygame.Rect(150, 300, 140, 40)
-    decline_btn = pygame.Rect(410, 300, 140, 40)
-    draw_button(win, accept_btn,  "Accept")
-    draw_button(win, decline_btn, "Decline")
-    return accept_btn, decline_btn
+    draw_button(win, DRAW_ACCEPT,  "Accept")
+    draw_button(win, DRAW_DECLINE, "Decline")
  
  
 def draw_game_panel(win):
-    """Draw the right-side info panel. Returns (resign_btn, draw_btn)."""
+    """Draw the right-side info panel."""
     pygame.draw.rect(win, PANEL_COLOR, (BOARD_SIZE, 0, PANEL_WIDTH, HEIGHT))
     pygame.draw.line(win, GOLD_TEXT, (BOARD_SIZE, 0), (BOARD_SIZE, HEIGHT), 3)
  
@@ -269,12 +277,8 @@ def draw_game_panel(win):
         draw_text(win, line, (BOARD_SIZE + 15, y), LIGHT_TEXT, font=SMALL_FONT)
         y += 30
  
-    half = (PANEL_WIDTH - 30) // 2
-    resign_btn = pygame.Rect(BOARD_SIZE + 15,          HEIGHT - 110, half - 5, 40)
-    draw_btn   = pygame.Rect(BOARD_SIZE + 15 + half + 5, HEIGHT - 110, half - 5, 40)
-    draw_button(win, resign_btn, "Resign")
-    draw_button(win, draw_btn,   "Offer Draw")
-    return resign_btn, draw_btn
+    draw_button(win, GAME_RESIGN, "Resign", SMALL_FONT)
+    draw_button(win, GAME_DRAW,   "Offer Draw", SMALL_FONT)
  
  
 # ── Board helpers ─────────────────────────────────────────────────────────────
@@ -336,13 +340,8 @@ def draw_board(win) -> None:
                 win.blit(surf, (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE))
  
             if (board_row, board_col) in board_state:
-                piece = board_state[(board_row, board_col)]
-                text_color = (255, 255, 255) if piece.isupper() else (0, 0, 0)
-                text_surf = PIECE_FONT.render(piece.upper(), True, text_color)
-                win.blit(text_surf, (
-                    display_col * SQUARE_SIZE + (SQUARE_SIZE - text_surf.get_width())  // 2,
-                    display_row * SQUARE_SIZE + (SQUARE_SIZE - text_surf.get_height()) // 2,
-                ))
+                win.blit(piece_image(board_state[(board_row, board_col)], SQUARE_SIZE),
+                         (display_col * SQUARE_SIZE, display_row * SQUARE_SIZE))
  
  
 # ── History board panel ───────────────────────────────────────────────────────
@@ -358,11 +357,8 @@ def draw_history_board_ui(win):
     draw_text(win, "← / → to navigate", (panel_center, 90), LIGHT_TEXT, font=SMALL_FONT, center=True)
     draw_text(win, "ESC to go back",    (panel_center, 115), LIGHT_TEXT, font=SMALL_FONT, center=True)
  
-    prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
-    next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55,  PANEL_WIDTH - 30, 35)
-    draw_button(win, prev_btn, "Previous")
-    draw_button(win, next_btn, "Next")
-    return prev_btn, next_btn
+    draw_button(win, REPLAY_PREV, "Previous")
+    draw_button(win, REPLAY_NEXT, "Next")
 
 
 # ── Reconnect helper ──────────────────────────────────────────────────────────
@@ -533,17 +529,13 @@ def main():
             # Auth screen
             if ui_mode == "auth":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    user_rect  = pygame.Rect(150, 150, 300, 40)
-                    pass_rect  = pygame.Rect(150, 210, 300, 40)
-                    login_btn  = pygame.Rect(150, 280, 140, 40)
-                    signup_btn = pygame.Rect(310, 280, 140, 40)
-                    if user_rect.collidepoint(event.pos):
+                    if AUTH_USER.collidepoint(event.pos):
                         auth_field = "username"
-                    elif pass_rect.collidepoint(event.pos):
+                    elif AUTH_PASS.collidepoint(event.pos):
                         auth_field = "password"
-                    elif login_btn.collidepoint(event.pos):
+                    elif AUTH_LOGIN.collidepoint(event.pos):
                         send_secure(client, f"AUTH:{auth_username}:{auth_password}")
-                    elif signup_btn.collidepoint(event.pos):
+                    elif AUTH_SIGNUP.collidepoint(event.pos):
                         send_secure(client, f"SIGNUP:{auth_username}:{auth_password}")
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_BACKSPACE:
@@ -564,32 +556,26 @@ def main():
             # Lobby / menu
             elif ui_mode == "menu":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    queue_btn  = pygame.Rect(200, 160, 200, 40)
-                    create_btn = pygame.Rect(200, 220, 200, 40)
-                    join_btn   = pygame.Rect(200, 280, 200, 40)
-                    hist_btn   = pygame.Rect(200, 340, 200, 40)
-                    if queue_btn.collidepoint(event.pos):
+                    if MENU_QUEUE.collidepoint(event.pos):
                         menu_message = ""
                         end_game_message = ""
                         send_secure(client, "QUEUE")
-                    elif create_btn.collidepoint(event.pos):
+                    elif MENU_CREATE.collidepoint(event.pos):
                         end_game_message = ""
                         ui_mode, room_action, room_code, menu_message = "room", "create", "", ""
-                    elif join_btn.collidepoint(event.pos):
+                    elif MENU_JOIN.collidepoint(event.pos):
                         end_game_message = ""
                         ui_mode, room_action, room_code, menu_message = "room", "join", "", ""
-                    elif hist_btn.collidepoint(event.pos):
+                    elif MENU_HISTORY.collidepoint(event.pos):
                         send_secure(client, "HISTORY_LIST_REQUEST")
  
             # Private room code entry
             elif ui_mode == "room":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    submit_btn = pygame.Rect(150, 270, 140, 40)
-                    back_btn   = pygame.Rect(310, 270, 140, 40)
-                    if submit_btn.collidepoint(event.pos):
+                    if ROOM_SUBMIT.collidepoint(event.pos):
                         cmd = "CREATE_ROOM" if room_action == "create" else "JOIN_ROOM"
                         send_secure(client, f"{cmd}:{room_code}")
-                    elif back_btn.collidepoint(event.pos):
+                    elif ROOM_BACK.collidepoint(event.pos):
                         ui_mode = "menu"
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_BACKSPACE:
@@ -603,8 +589,7 @@ def main():
             # Game over screen
             elif ui_mode == "end":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    back_btn = pygame.Rect(200, 300, 200, 40)
-                    if back_btn.collidepoint(event.pos):
+                    if END_BACK.collidepoint(event.pos):
                         if reconnect():
                             send_secure(client, f"AUTH:{auth_username}:{auth_password}")
                         else:
@@ -614,20 +599,13 @@ def main():
             # Match history list
             elif ui_mode == "history_list":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    back_btn = pygame.Rect(200, HEIGHT - 60, 200, 40)
-                    if back_btn.collidepoint(event.pos):
+                    if HISTORY_BACK.collidepoint(event.pos):
                         ui_mode = "menu"
                         match_history_list = []
                     else:
-                        y_offset = 80
-                        for match in match_history_list:
-                            if y_offset > HEIGHT - 100:
-                                break
-                            rect = pygame.Rect(50, y_offset, 500, 35)
+                        for rect, match in history_rows():
                             if rect.collidepoint(event.pos):
                                 send_secure(client, f"HISTORY_GAME_REQUEST:{match['timestamp']}")
-                                break
-                            y_offset += 45
  
             # History board replay
             elif ui_mode == "history_board":
@@ -643,37 +621,30 @@ def main():
                         history_moves = []
                         history_index = 0
                 elif event.type == pygame.MOUSEBUTTONDOWN:
-                    prev_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 100, PANEL_WIDTH - 30, 35)
-                    next_btn = pygame.Rect(BOARD_SIZE + 15, HEIGHT - 55,  PANEL_WIDTH - 30, 35)
-                    if prev_btn.collidepoint(event.pos) and history_index > 0:
+                    if REPLAY_PREV.collidepoint(event.pos) and history_index > 0:
                         history_index -= 1
                         load_history_position(history_index)
-                    elif next_btn.collidepoint(event.pos) and history_index < len(history_moves):
+                    elif REPLAY_NEXT.collidepoint(event.pos) and history_index < len(history_moves):
                         history_index += 1
                         load_history_position(history_index)
  
             # Draw offer dialog
             elif ui_mode == "draw_offer":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    accept_btn  = pygame.Rect(150, 300, 140, 40)
-                    decline_btn = pygame.Rect(410, 300, 140, 40)
-                    if accept_btn.collidepoint(event.pos):
+                    if DRAW_ACCEPT.collidepoint(event.pos):
+                        ui_mode = "game"
                         send_secure(client, "ACCEPT_DRAW")
+                    elif DRAW_DECLINE.collidepoint(event.pos):
                         ui_mode = "game"
-                    elif decline_btn.collidepoint(event.pos):
                         send_secure(client, "DECLINE_DRAW")
-                        ui_mode = "game"
  
             # Live game
             elif ui_mode == "game":
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    half = (PANEL_WIDTH - 30) // 2
-                    resign_btn = pygame.Rect(BOARD_SIZE + 15,           HEIGHT - 110, half - 5, 40)
-                    offer_btn  = pygame.Rect(BOARD_SIZE + 15 + half + 5, HEIGHT - 110, half - 5, 40)
  
-                    if resign_btn.collidepoint(event.pos):
+                    if GAME_RESIGN.collidepoint(event.pos):
                         send_secure(client, "RESIGN")
-                    elif offer_btn.collidepoint(event.pos):
+                    elif GAME_DRAW.collidepoint(event.pos):
                         send_secure(client, "OFFER_DRAW")
                     elif event.pos[0] < BOARD_SIZE:
                         row, col = get_square_under_mouse(event.pos)
