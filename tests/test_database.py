@@ -2,6 +2,7 @@ __author__ = 'lahav pelts'
 
 import hashlib
 import json
+import threading
 
 import pytest
 
@@ -70,3 +71,21 @@ def test_stats_and_history_are_recorded():
     history = database.get_match_history_list("w")
     assert history == [{"opponent": "b", "result": "win", "timestamp": "2026-12-16 20:00"}]
     assert database.get_match_moves("w", "2026-12-16 20:00") == ["6,4->4,4"]
+
+
+def test_accounts_made_at_the_same_time_are_all_saved():
+    names = [f"player{i}" for i in range(12)]
+    threads = [threading.Thread(target=database.signup_user, args=(name, "pw")) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [name for name in names if not database.verify_user(name, "pw")] == []
+
+
+def test_a_damaged_file_is_kept_instead_of_overwritten(temp_db):
+    temp_db.write_text('{"lahav": {"wins": 12, ')
+    database.signup_user("new", "pw")
+    copies = [p for p in temp_db.parent.iterdir() if p.name.startswith("users.json.damaged")]
+    assert len(copies) == 1
+    assert '"wins": 12' in copies[0].read_text()

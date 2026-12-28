@@ -15,6 +15,8 @@ class ChessGame:
             start, end = move.split("->")
             r1, c1 = map(int, start.split(","))
             r2, c2 = map(int, end.split(","))
+            if not all(n in range(8) for n in (r1, c1, r2, c2)):
+                return False
 
             cols = "abcdefgh"
             rows = "87654321"
@@ -50,6 +52,19 @@ class ChessGame:
 
     def get_result(self) -> str:
         return self.board.result()
+
+    def describe_end(self) -> str:
+        """Say how the game ended, in words the players see."""
+        end = self.board.outcome()
+        if end.winner is not None:
+            return f"Checkmate! {'White' if end.winner else 'Black'} wins."
+        reason = {
+            chess.Termination.STALEMATE: "Stalemate!",
+            chess.Termination.INSUFFICIENT_MATERIAL: "Not enough pieces left to checkmate.",
+            chess.Termination.SEVENTYFIVE_MOVES: "75 moves without a capture or pawn move.",
+            chess.Termination.FIVEFOLD_REPETITION: "The same position came up five times.",
+        }[end.termination]
+        return f"{reason} It's a draw."
 
     def get_fen(self) -> str:
         return self.board.fen()

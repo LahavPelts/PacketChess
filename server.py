@@ -1,5 +1,6 @@
 __author__ = 'lahav pelts'
 
+import select
 import socket
 import threading
 import chess
@@ -14,9 +15,10 @@ from chess_logic import ChessGame
 HOST = '0.0.0.0'
 PORT = 5555
 
-# Matchmaking state
+# Matchmaking state. Every lobby thread uses these, so only touch them while holding the lock.
 waiting_players = []
 rooms = {}
+lobby_lock = threading.Lock()
 
 SECRET = b"packetchess_shared_secret"
 PEPPER = b"packetchess_pepper"
@@ -31,9 +33,12 @@ ERR_ROOM_NOT_FOUND = "04"   # JOIN_ROOM: room code does not exist
 ERR_MOVE_INVALID   = "05"   # MOVE: illegal chess move
 ERR_ILLEGAL_MSG    = "06"   # Unrecognised message in current state
 ERR_NOT_YOUR_TURN  = "07"   # MOVE sent by the player who is not on turn
+ERR_BAD_NAME       = "08"   # Signup: empty or too long, or has a character the protocol uses
 
 # ── Protocol structure constants ──────────────────────────────────────────────
 MSG_TERMINATOR = "\n"   # Every encrypted message ends with \n (variable-length delimiter)
+MAX_MESSAGE = 8192      # Hang up on a client that sends more than this without a \n
+MAX_NAME = 20
 
 # Valid message codes per lobby phase (after AUTH_OK, before START_GAME)
 VALID_LOBBY_PREFIXES = {
@@ -75,14 +80,20 @@ def send_secure(sock: socket.socket, message: str) -> None:
 
 
 def recv_secure(sock: socket.socket) -> str | None:
-    """Read exactly one newline-terminated encrypted message."""
+    """Read exactly one newline-terminated encrypted message.
+
+    TCP is a stream, so one recv can hold two messages. Peek first and take only up to the
+    newline, so the next message stays in the socket for the next call.
+    """
     data = b""
-    while b"\n" not in data:
-        chunk = sock.recv(4096)
-        if not chunk:
+    while not data.endswith(b"\n"):
+        waiting = sock.recv(4096, socket.MSG_PEEK)
+        if not waiting:
             return None
-        data += chunk
-    line, _, _ = data.partition(b"\n")
+        data += sock.recv(waiting.find(b"\n") + 1 or len(waiting))
+        if len(data) > MAX_MESSAGE:
+            raise ValueError("message too long")
+    line = data[:-1]
     salt_b64, nonce_b64, ct_b64 = line.decode("utf-8").split(".", 2)
     salt = base64.b64decode(salt_b64)
     nonce = base64.b64decode(nonce_b64)
@@ -91,19 +102,56 @@ def recv_secure(sock: socket.socket) -> str | None:
     return _xor_stream(ciphertext, key, nonce).decode("utf-8")
 
 
+def _receive(sock: socket.socket) -> str | None:
+    """Like recv_secure, but a broken connection or unreadable data also counts as "they left"."""
+    try:
+        return recv_secure(sock)
+    except (OSError, ValueError):
+        return None
+
+
+def _send(sock: socket.socket, message: str) -> None:
+    """Send during a game. If the player is gone, the next read notices and ends the game properly."""
+    try:
+        send_secure(sock, message)
+    except OSError:
+        pass
+
+
+def _is_connected(sock: socket.socket) -> bool:
+    """Check a player who is waiting, without taking anything they sent out of the socket."""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        return not readable or sock.recv(1, socket.MSG_PEEK) != b""
+    except (OSError, ValueError):
+        return False
+
+
 # ── Authentication ────────────────────────────────────────────────────────────
+
+def _is_valid_name(name: str) -> bool:
+    """Names travel inside messages like HISTORY_LIST:name,win,date|..., so they can't contain , or |."""
+    return bool(name.strip()) and len(name) <= MAX_NAME and name.isprintable() and not set(name) & set(",|")
+
 
 def handle_auth(client_socket: socket.socket) -> str | None:
     """Loop until a valid login or signup succeeds. Returns username or None."""
     send_secure(client_socket, "AUTH_REQ")
     while True:
-        data = recv_secure(client_socket)
+        data = _receive(client_socket)
         if not data:
             return None
 
-        if data.startswith("SIGNUP:"):
+        if data.count(":") < 2:
+            # Neither AUTH:name:password nor SIGNUP:name:password
+            send_secure(client_socket, f"ILLEGAL_MSG:{ERR_ILLEGAL_MSG}")
+
+        elif data.startswith("SIGNUP:"):
             _, username, password = data.split(":", 2)
-            if database.signup_user(username, password):
+            if not _is_valid_name(username):
+                # ERR_BAD_NAME (08): this name would break other messages
+                send_secure(client_socket, f"AUTH_FAIL:{ERR_BAD_NAME}")
+            elif database.signup_user(username, password):
                 stats = database.get_user_stats(username)
                 send_secure(client_socket,
                             f"AUTH_OK:{stats['wins']},{stats['losses']},{stats['draws']}")
@@ -132,8 +180,8 @@ def handle_auth(client_socket: socket.socket) -> str | None:
 
 def start_match(p1: tuple, p2: tuple) -> None:
     print(f"[SERVER] Starting game: {p1[2]} (WHITE) vs {p2[2]} (BLACK)")
-    send_secure(p1[0], "START_GAME:WHITE")
-    send_secure(p2[0], "START_GAME:BLACK")
+    _send(p1[0], "START_GAME:WHITE")
+    _send(p2[0], "START_GAME:BLACK")
     threading.Thread(target=game_session, args=(p1, p2), daemon=True).start()
 
 
@@ -143,13 +191,46 @@ def _is_valid_lobby_message(data: str) -> bool:
     return prefix in VALID_LOBBY_PREFIXES
 
 
+def _join_queue(player: tuple) -> tuple | None:
+    """Return someone to play against, or None after adding the player to the queue."""
+    with lobby_lock:
+        while waiting_players:
+            opponent = waiting_players.pop(0)
+            if _is_connected(opponent[0]):
+                return opponent
+        waiting_players.append(player)
+        return None
+
+
+def _open_room(code: str, player: tuple) -> bool:
+    """Open a private room. Returns False if someone is already waiting in a room with this code."""
+    with lobby_lock:
+        if code in rooms and _is_connected(rooms[code][0]):
+            return False
+        # Answer before the room exists: once it does, a guest can start the game at any moment.
+        _send(player[0], "WAITING_FOR_ROOM")
+        rooms[code] = player
+        return True
+
+
+def _take_room(code: str) -> tuple | None:
+    """Return the player waiting in this room and close it, or None if nobody is there."""
+    with lobby_lock:
+        owner = rooms.pop(code, None)
+    return owner if owner and _is_connected(owner[0]) else None
+
+
 def handle_client(client_socket: socket.socket, player_id: int) -> None:
     print(f"[SERVER] Player {player_id} connected.")
 
-    username = handle_auth(client_socket)
+    try:
+        username = handle_auth(client_socket)
+    except OSError:
+        username = None
     if not username:
         client_socket.close()
         return
+    player = (client_socket, player_id, username)
 
     while True:
         try:
@@ -163,33 +244,29 @@ def handle_client(client_socket: socket.socket, player_id: int) -> None:
                 continue
 
             if data == "QUEUE":
-                waiting_players.append((client_socket, player_id, username))
+                # Answer before joining the queue: once we're in it, a game can start at any moment.
                 send_secure(client_socket, "WAITING_FOR_OPPONENT")
-                if len(waiting_players) >= 2:
-                    p1 = waiting_players.pop(0)
-                    p2 = waiting_players.pop(0)
-                    start_match(p1, p2)
-                return  # game_session now owns the socket
+                opponent = _join_queue(player)
+                if opponent:
+                    start_match(opponent, player)
+                return  # game_session owns the socket, now or when an opponent arrives
 
             elif data.startswith("CREATE_ROOM:"):
                 _, code = data.split(":", 1)
-                if code in rooms:
-                    # ERR_ROOM_EXISTS (03): room code already taken
-                    send_secure(client_socket, f"ROOM_EXISTS:{ERR_ROOM_EXISTS}")
-                else:
-                    rooms[code] = (client_socket, player_id, username)
-                    send_secure(client_socket, "WAITING_FOR_ROOM")
+                if _open_room(code, player):
+                    # The guest's thread starts the game. Reading on here would steal the owner's moves.
+                    return
+                # ERR_ROOM_EXISTS (03): room code already taken
+                send_secure(client_socket, f"ROOM_EXISTS:{ERR_ROOM_EXISTS}")
 
             elif data.startswith("JOIN_ROOM:"):
                 _, code = data.split(":", 1)
-                if code not in rooms:
-                    # ERR_ROOM_NOT_FOUND (04): room code does not exist
-                    send_secure(client_socket, f"ROOM_NOT_FOUND:{ERR_ROOM_NOT_FOUND}")
-                else:
-                    p1 = rooms.pop(code)
-                    p2 = (client_socket, player_id, username)
-                    start_match(p1, p2)
-                return  # game_session now owns the socket
+                owner = _take_room(code)
+                if owner:
+                    start_match(owner, player)
+                    return  # game_session now owns the socket
+                # ERR_ROOM_NOT_FOUND (04): room code does not exist
+                send_secure(client_socket, f"ROOM_NOT_FOUND:{ERR_ROOM_NOT_FOUND}")
 
             elif data == "HISTORY_LIST_REQUEST":
                 history_list = database.get_match_history_list(username)
@@ -227,120 +304,113 @@ def _legal_moves_payload(game: ChessGame, r: int, c: int) -> str:
     return "|".join(coords)
 
 
+def _parse_square(text: str) -> tuple[int, int] | None:
+    """Read "row,col". Returns None for anything that isn't a square on the board."""
+    try:
+        r, c = map(int, text.split(","))
+    except ValueError:
+        return None
+    return (r, c) if r in range(8) and c in range(8) else None
+
+
 def game_session(player1: tuple, player2: tuple) -> None:
+    """Run one game. Listens to both players, so resigning or leaving works on either player's turn."""
     p1_socket, _, p1_user = player1
     p2_socket, _, p2_user = player2
 
     game = ChessGame()
-    turn_is_white = True
+    turn_socket = p1_socket           # White moves first
+    draw_offered_by = None            # Socket of the player whose draw offer is waiting for an answer
     moves: list[str] = []
     timestamp = datetime.now().isoformat()
 
-    draw_offer_pending = False
-
-    def finish_game(p1_result: str, p2_result: str, message: str) -> None:
+    def save_result(p1_result: str, p2_result: str) -> None:
         database.update_stats_and_history(
             p1_user, p2_user, p1_result, p2_result, timestamp, moves
         )
-        send_secure(p1_socket, f"GAME_OVER:{message}")
-        send_secure(p2_socket, f"GAME_OVER:{message}")
 
-    def close_sockets() -> None:
-        for s in (p1_socket, p2_socket):
-            try:
-                s.close()
-            except OSError:
-                pass
+    def save_loss(loser: socket.socket) -> None:
+        save_result(*(("loss", "win") if loser is p1_socket else ("win", "loss")))
 
-    while True:
-        current_socket = p1_socket if turn_is_white else p2_socket
-        other_socket   = p2_socket if turn_is_white else p1_socket
-        current_user   = p1_user   if turn_is_white else p2_user
-        other_user     = p2_user   if turn_is_white else p1_user
+    def send_both(message: str) -> None:
+        _send(p1_socket, message)
+        _send(p2_socket, message)
 
-        try:
-            listen_socket = other_socket if draw_offer_pending else current_socket
+    playing = True
+    while playing:
+        readable, _, _ = select.select([p1_socket, p2_socket], [], [])
+        for sender in readable:
+            other = p2_socket if sender is p1_socket else p1_socket
+            data = _receive(sender)
 
-            data = recv_secure(listen_socket)
             if not data:
-                if draw_offer_pending:
-                    winner_user, loser_user = current_user, other_user
-                    winner_socket = current_socket
+                save_loss(sender)
+                _send(other, "GAME_OVER:Opponent disconnected. You win!")
+                playing = False
+
+            elif data == "RESIGN":
+                save_loss(sender)
+                _send(other,  "GAME_OVER:Opponent resigned. You win!")
+                _send(sender, "GAME_OVER:You resigned.")
+                playing = False
+
+            elif data.startswith("GET_LEGAL_MOVES:"):
+                square = _parse_square(data.split(":", 1)[1])
+                if square:
+                    _send(sender, f"LEGAL_MOVES:{_legal_moves_payload(game, *square)}")
                 else:
-                    winner_user, loser_user = other_user, current_user
-                    winner_socket = other_socket
-                database.update_stats_and_history(
-                    winner_user, loser_user, "win", "loss", timestamp, moves
-                )
-                send_secure(winner_socket, "GAME_OVER:Opponent disconnected. You win!")
-                break
+                    _send(sender, f"ILLEGAL_MSG:{ERR_ILLEGAL_MSG}")
 
-            # ── Draw offer response (from the non-active player) ──────────────
-            if draw_offer_pending:
-                if data == "ACCEPT_DRAW":
-                    finish_game("draw", "draw", "Draw accepted. Game ended in a draw.")
-                    break
-                elif data == "DECLINE_DRAW":
-                    send_secure(current_socket, "DRAW_DECLINED")
-                    draw_offer_pending = False
-                continue
+            # ── Draw offers: nobody can move until the other player answers ───
+            elif data == "OFFER_DRAW" and draw_offered_by is None:
+                draw_offered_by = sender
+                _send(other,  "DRAW_OFFERED")
+                _send(sender, "DRAW_OFFERED_SENT")
 
-            # ── Regular turn messages ─────────────────────────────────────────
-            if data.startswith("MOVE:"):
+            elif data == "ACCEPT_DRAW" and draw_offered_by is other:
+                save_result("draw", "draw")
+                send_both("GAME_OVER:Draw accepted. Game ended in a draw.")
+                playing = False
+
+            elif data == "DECLINE_DRAW" and draw_offered_by is other:
+                draw_offered_by = None
+                _send(other, "DRAW_DECLINED")
+
+            # ── Moves ─────────────────────────────────────────────────────────
+            elif data.startswith("MOVE:") and draw_offered_by is None:
                 move = data.split(":", 1)[1]
-                if game.validate_move(move):
+                if sender is not turn_socket:
+                    # ERR_NOT_YOUR_TURN (07): wait for the other player
+                    _send(sender, f"NOT_YOUR_TURN:{ERR_NOT_YOUR_TURN}")
+                elif not game.validate_move(move):
+                    # ERR_MOVE_INVALID (05): illegal chess move
+                    _send(sender, f"MOVE_INVALID:{ERR_MOVE_INVALID}")
+                else:
                     moves.append(move)
-                    send_secure(other_socket,   f"OPPONENT_MOVE:{move}")
-                    send_secure(current_socket, f"MOVE_VALID:{move}")
+                    turn_socket = other
+                    _send(other,  f"OPPONENT_MOVE:{move}")
+                    _send(sender, f"MOVE_VALID:{move}")
 
                     if game.is_game_over():
                         result = game.get_result()
                         if result == "1-0":
-                            p1_result, p2_result = "win", "loss"
-                            msg = "Checkmate! White wins."
+                            save_result("win", "loss")
                         elif result == "0-1":
-                            p1_result, p2_result = "loss", "win"
-                            msg = "Checkmate! Black wins."
+                            save_result("loss", "win")
                         else:
-                            p1_result, p2_result = "draw", "draw"
-                            msg = "Stalemate! It's a draw."
-                        finish_game(p1_result, p2_result, msg)
-                        break
-
-                    turn_is_white = not turn_is_white
-                else:
-                    # ERR_MOVE_INVALID (05): illegal chess move
-                    send_secure(current_socket, f"MOVE_INVALID:{ERR_MOVE_INVALID}")
-
-            elif data.startswith("GET_LEGAL_MOVES:"):
-                square_str = data.split(":", 1)[1]
-                r, c = map(int, square_str.split(","))
-                payload = _legal_moves_payload(game, r, c)
-                send_secure(current_socket, f"LEGAL_MOVES:{payload}")
-
-            elif data == "RESIGN":
-                winner_user_res = other_user
-                loser_user_res  = current_user
-                database.update_stats_and_history(
-                    winner_user_res, loser_user_res, "win", "loss", timestamp, moves
-                )
-                send_secure(other_socket,   "GAME_OVER:Opponent resigned. You win!")
-                send_secure(current_socket, "GAME_OVER:You resigned.")
-                break
-
-            elif data == "OFFER_DRAW":
-                draw_offer_pending = True
-                send_secure(other_socket,   "DRAW_OFFERED")
-                send_secure(current_socket, "DRAW_OFFERED_SENT")
+                            save_result("draw", "draw")
+                        send_both(f"GAME_OVER:{game.describe_end()}")
+                        playing = False
 
             else:
-                # ERR_ILLEGAL_MSG (06): unrecognised message in game phase
-                send_secure(current_socket, f"ILLEGAL_MSG:{ERR_ILLEGAL_MSG}")
+                # ERR_ILLEGAL_MSG (06): unrecognised message, or not allowed right now
+                _send(sender, f"ILLEGAL_MSG:{ERR_ILLEGAL_MSG}")
 
-        except (ConnectionError, ValueError, OSError):
-            break
+            if not playing:
+                break
 
-    close_sockets()
+    p1_socket.close()
+    p2_socket.close()
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
